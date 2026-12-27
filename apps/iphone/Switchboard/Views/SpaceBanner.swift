@@ -98,7 +98,7 @@ private struct Cover: View {
       return
     }
     guard let url = Blobs.resolve("/blobs/\(hash)"),
-      let file = try? await Blobs.file(url, folder: String(hash.prefix(16)), name: "cover"),
+      let file = try? await Blobs.file(Blobs.small(url, side: width * scale), folder: "\(hash.prefix(16))-small", name: "cover"),
       let made = await Self.shrink(file, to: width * scale)
     else { return }
     covers.setObject(made, forKey: key)

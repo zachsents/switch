@@ -229,10 +229,12 @@ struct RemoteImage: View {
         return
       }
       let asked = Date()
-      guard let (data, response) = try? await URLSession.shared.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200,
+      failed = false
+      guard let data = await Blobs.picture(Blobs.small(url, side: most * scale), waiting: { failed = true }),
         let shrunk = await Self.shrink(data, to: most * scale)
       else {
-        failed = true
+        // Gone from the screen before it came, it's asked for again when it's back.
+        if !Task.isCancelled { failed = true }
         return
       }
       let made = trims ? await Self.trim(shrunk) : shrunk

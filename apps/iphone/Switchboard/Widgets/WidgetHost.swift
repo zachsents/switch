@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// A widget an extension offers, as `/widgets` lists it.
-struct Offered: Hashable {
+nonisolated struct Offered: Hashable, Codable, Sendable {
   let app: String
   let name: String
   let title: String
@@ -30,6 +30,12 @@ final class WidgetHost {
   /// The ones something changed in while their answer was on its way: asked for again once it's here.
   @ObservationIgnored private var again: Set<String> = []
   @ObservationIgnored private var due: Set<String> = []
+  /// Behind what the core has: something they refresh on was missed while they were out of sight, or an
+  /// answer never came. Asked for once they're in sight, with the core in reach.
+  @ObservationIgnored private var lapsed: Set<String> = []
+  /// Asking what's offered, and whether this run has.
+  @ObservationIgnored private var listing: Task<Void, Never>?
+  @ObservationIgnored private var listed = false
   /// Where each surface's messages come from: a placement's by its id (the core calls its widget's
   /// tool with that placement's own input), a chat line's by its input.
   @ObservationIgnored private var paths: [String: String] = [:]
@@ -136,20 +142,62 @@ final class WidgetHost {
   /// base64, several a second.
   @concurrent nonisolated private static func parsed(_ data: Data) async -> JSON? { JSON.parse(data) }
 
-  func list() async {
-    if let all = await get("widgets") {
-      let list = all.array.map {
-        Offered(
-          app: $0["app"].str, name: $0["name"].str, title: $0["title"].str, refresh: $0["refresh"].array.map(\.str))
+  /// Another core's, or none: nothing is offered till it says.
+  func reset() {
+    listing?.cancel()
+    offered = [:]
+    listed = false
+  }
+
+  /// What was offered in the last run, until the core says what is now.
+  func offer(_ last: [Offered]) {
+    if offered.isEmpty { take(last) }
+  }
+
+  private func take(_ list: [Offered]) {
+    offered = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+    // High-rate streams come to clients only for the widgets that refresh on them.
+    watch(Array(Set(list.flatMap(\.refresh))).sorted())
+  }
+
+  /// The core's in reach: the ones behind are asked for, and what it offers, once a run.
+  func connected() {
+    for key in lapsed where drawn[key]?.isDrawn != false { Task { await load(key) } }
+    if !listed { list() }
+  }
+
+  private func seen(_ key: String) { if lapsed.contains(key) { Task { await load(key) } } }
+
+  /// Asks what the core's extensions offer, and again while one of a placed widget's hasn't
+  /// connected, less often as it goes on: a Mac asleep keeps its widgets away all night.
+  @discardableResult
+  func list() -> Task<Void, Never> {
+    listing?.cancel()
+    let asking = Task { [weak self] in
+      var rest = 3.0
+      while !Task.isCancelled, let self {
+        if let all = await self.get("widgets") {
+          self.listed = true
+          self.take(
+            all.array.map {
+              Offered(app: $0["app"].str, name: $0["name"].str, title: $0["title"].str, refresh: $0["refresh"].array.map(\.str))
+            })
+        }
+        guard let brain = self.brain, brain.widgets.contains(where: { !$0.terminal && self.offered[$0.widget] == nil }) else { return }
+        try? await Task.sleep(for: .seconds(rest))
+        rest = min(rest * 2, 60)
       }
-      offered = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-      // High-rate streams come to clients only for the widgets that refresh on them.
-      watch(Array(Set(list.flatMap(\.refresh))).sorted())
     }
-    // A placed widget whose extension hasn't connected yet: look again.
-    if let brain, brain.widgets.contains(where: { !$0.terminal && offered[$0.widget] == nil }) {
-      try? await Task.sleep(for: .seconds(3))
-      await list()
+    listing = asking
+    return asking
+  }
+
+  /// Something was missed, of these types, or of any (none): the widgets that refresh on it are
+  /// asked for again, the ones on screen now.
+  func missed(_ types: Set<String>?) {
+    for (key, widget) in placed where drawn[key] != nil {
+      if let types, !types.contains(where: { offered[widget]?.refreshes(on: $0) == true }) { continue }
+      if drawn[key]?.isDrawn == true { soon(key) } else { lapsed.insert(key) }
     }
   }
 
@@ -171,8 +219,13 @@ final class WidgetHost {
   /// One answer of the core's, asked for and taken. One that isn't a widget's messages (a view that's gone) is
   /// nothing to draw.
   private func answer(_ key: String) async {
+    guard let path = paths[key] else { return }
     let from = Date()
-    guard let path = paths[key], var data = await fetch(path), let raw = await Self.parsed(data) else { return }
+    lapsed.remove(key)
+    guard var data = await fetch(path), let raw = await Self.parsed(data) else {
+      lapsed.insert(key)
+      return
+    }
     if Self.isJot(raw) {
       if let since = told[key]?.since(from), !since.isEmpty { data = Told.into(raw, since).data }
       guard take(data, into: key) != nil else { return }
@@ -275,6 +328,7 @@ final class WidgetHost {
       env.look = Jot.Look(dark: true)
       let made = DrawnWidget(key: key, env: env)
       made.perform = { [weak self, weak made] effect in if let made { self?.perform(effect, of: made) } }
+      made.sighted = { [weak self] in self?.seen(key) }
       drawn[key] = made
       return made
     }()
@@ -397,16 +451,18 @@ final class WidgetHost {
     if e.type.hasPrefix("widget."), !e.payload["app"].str.isEmpty, !Placement.terminal(app: e.payload["app"].str, name: e.payload["name"].str),
       offered["\(e.payload["app"].str)/\(e.payload["name"].str)"] == nil
     {
-      Task { await list() }
+      list()
     }
     let refreshed = placed.filter { _, widget in offered[widget]?.refreshes(on: e.type) == true }
-    for key in refreshed.keys where drawn[key] != nil {
-      guard due.insert(key).inserted else { continue }
-      Task {
-        try? await Task.sleep(for: .milliseconds(100))
-        due.remove(key)
-        await load(key)
-      }
+    for key in refreshed.keys where drawn[key] != nil { soon(key) }
+  }
+
+  private func soon(_ key: String) {
+    guard due.insert(key).inserted else { return }
+    Task {
+      try? await Task.sleep(for: .milliseconds(100))
+      due.remove(key)
+      await load(key)
     }
   }
 }

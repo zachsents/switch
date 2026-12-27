@@ -8,6 +8,11 @@ struct ThreadView: View {
   let id: String
   @State private var error: String?
   @State private var steps = false
+  @State private var position = ScrollPosition(edge: .bottom)
+  /// Kept at its end, till it's scrolled away from there.
+  @State private var following = true
+  /// The user is moving it.
+  @State private var touched = false
 
   private var brain: Brain { phone.brain }
 
@@ -41,7 +46,7 @@ struct ThreadView: View {
                     Said(agent: false, ink: ink, text: item.text)
                   }
                 case .steps(let tools):
-                  StepsView(tools: tools, results: results, apps: brain.appNames)
+                  StepsView(tools: tools, results: results, apps: brain.appNames) { phone.wholeItems(id, $0) }
                 }
               }
               let streaming = brain.streaming(id)
@@ -70,8 +75,22 @@ struct ThreadView: View {
           .padding(.horizontal, SIS.inset)
           .padding(.vertical, 16)
         }
+        .scrollPosition($position)
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
+        .onScrollPhaseChange { _, now in touched = now == .tracking || now == .interacting || now == .decelerating }
+        .onScrollGeometryChange(for: Bool.self) { g in
+          g.visibleRect.maxY >= g.contentSize.height - 24
+        } action: { _, end in
+          if touched { following = end }
+        }
+        // Its transcript may come in while the page still slides in, when the anchor alone leaves it
+        // where it was: past its end, on nothing. The chat keeps to its end the same way.
+        .onScrollGeometryChange(for: CGFloat.self) { g in
+          g.contentSize.height
+        } action: { _, _ in
+          if following, !touched { position.scrollTo(edge: .bottom) }
+        }
       }
       if running {
         Box(placeholder: "Steer", place: "thread:\(id)", error: error) { words, _, _ in
@@ -121,7 +140,7 @@ struct ThreadView: View {
       }
     }
     .modifier(Seen(phone: phone, surface: "thread", item: id))
-    .onAppear { phone.olderItems(id) }
+    .onAppear { phone.latestItems(id) }
   }
 }
 

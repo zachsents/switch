@@ -260,6 +260,26 @@ import XCTest
     XCTAssertNil(host.surface(app: "brain", name: "gone", input: .object([:])))
   }
 
+  /// An answer that never came is asked for again once the core's in reach, and what was missed out of sight as it's
+  /// next seen.
+  func testOneThatsBehindIsAskedForAgain() async throws {
+    let host = host()
+    XCTAssertNil(host.surface(app: "brain", name: "late", input: .object([:])))
+    try await until { !asked.isEmpty }
+    try await Task.sleep(for: .milliseconds(100))
+    answers["brain/late"] = jot(#"{"id":"root","component":"Text","value":"Hello"}"#)
+    host.connected()
+    try await until { host.version == 1 }
+    let widget = try XCTUnwrap(host.surface(app: "brain", name: "late", input: .object([:])))
+    asked = []
+    host.missed(nil)
+    try await Task.sleep(for: .milliseconds(300))
+    XCTAssertEqual(asked, [])
+    widget.appeared()
+    try await until { !asked.isEmpty }
+    XCTAssertEqual(asked.count, 1)
+  }
+
   func testOnlyALinkToMediaIsFollowed() {
     for good in ["https://a.example/p.png", " http://a.example/p.png\n", "HTTPS://a.example/p.png", "data:image/png;base64,AA==", "/blobs/abc", "p.png"] {
       XCTAssertNotNil(MediaLink.allowed(good), good)

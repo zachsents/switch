@@ -34,6 +34,8 @@ private struct ToolStep: View {
   let item: Item
   let result: Item?
   let apps: [String]
+  /// Asks for these whole, when they were cut to their lines.
+  let whole: ([Item]) -> Void
   @State private var open = false
 
   var body: some View {
@@ -66,6 +68,8 @@ private struct ToolStep: View {
         .padding(.bottom, 4)
       }
     }
+    // Opened, or its answer came while it was.
+    .onChange(of: open && (item.cut || result?.cut == true)) { _, wanted in if wanted { whole([item] + (result.map { [$0] } ?? [])) } }
   }
 }
 
@@ -75,6 +79,7 @@ struct StepsView: View {
   let tools: [Item]
   let results: [String: Item]
   let apps: [String]
+  let whole: ([Item]) -> Void
   @State private var open = true
 
   var body: some View {
@@ -93,7 +98,7 @@ struct StepsView: View {
       .buttonStyle(Lit())
       if open {
         VStack(alignment: .leading, spacing: 0) {
-          ForEach(tools) { ToolStep(item: $0, result: results[$0.call], apps: apps) }
+          ForEach(tools) { ToolStep(item: $0, result: results[$0.call], apps: apps, whole: whole) }
         }
         .padding(.leading, 11)
         .overlay(alignment: .leading) { Rectangle().fill(SIS.hair).frame(width: SIS.hairWidth) }

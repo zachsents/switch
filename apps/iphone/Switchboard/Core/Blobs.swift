@@ -3,7 +3,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// A file on a message (packages/brain/src/attachment.ts): its blob's sha256, name, MIME type and size.
-nonisolated struct Attachment: Hashable, Sendable {
+nonisolated struct Attachment: Hashable, Codable, Sendable {
   enum Kind { case image, video, audio, model, file }
 
   let blob: String
@@ -124,6 +124,44 @@ enum Blobs {
     var c = URLComponents(url: base.appending(path: "blobs/\(a.blob)/light"), resolvingAgainstBaseURL: false)
     c?.queryItems = [URLQueryItem(name: "type", value: a.type), URLQueryItem(name: "name", value: a.fileName)]
     return signed(c?.url)
+  }
+
+  /// A picture to be drawn at most `side` pixels long: of one of the core's blobs, its small copy (a
+  /// screenshot's is a tenth of it, seconds sooner on a bad link); any other link as it is.
+  static func small(_ url: URL, side: CGFloat) -> URL {
+    let parts = url.pathComponents
+    guard let base, url.host() == base.host(), url.port == base.port, parts.count == 3, parts[1] == "blobs",
+      var c = URLComponents(url: url, resolvingAgainstBaseURL: true)
+    else { return url }
+    c.path += "/small"
+    c.queryItems = [URLQueryItem(name: "side", value: String(Int(side.rounded(.up))))] + (c.queryItems ?? [])
+    return c.url ?? url
+  }
+
+  /// What pictures come over, a few at a time so the first are in soon and the socket keeps its share
+  /// of a bad link; kept on disk, so one drawn once is there with no network.
+  private static let pictures = {
+    let config = URLSessionConfiguration.default
+    config.httpMaximumConnectionsPerHost = 3
+    config.urlCache = URLCache(memoryCapacity: 4 << 20, diskCapacity: 256 << 20, directory: URL.cachesDirectory.appending(path: "pictures"))
+    return URLSession(configuration: config)
+  }()
+
+  /// A picture's bytes, asked for again when the link drops them, for as long as whoever asks is
+  /// there (`waiting` told each time). None when there's no such picture.
+  static func picture(_ url: URL, waiting: () -> Void) async -> Data? {
+    for go in 0... {
+      do {
+        let (data, response) = try await pictures.data(from: url)
+        return (response as? HTTPURLResponse)?.statusCode == 200 ? data : nil
+      } catch {
+        if Task.isCancelled { return nil }
+        waiting()
+      }
+      repeat { try? await Task.sleep(for: .seconds(min(2 << min(go, 5), 60))) } while !Task.isCancelled && Phone.shared.brain.link != .open
+      if Task.isCancelled { return nil }
+    }
+    return nil
   }
 
   /// A model to draw, as a file under its own name, fetched once: its light copy, a few MB however

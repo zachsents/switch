@@ -42,7 +42,10 @@ struct SpaceView: View {
     .onChange(of: tab) { _, now in made.insert(now) }
     // An ask or a line lit from elsewhere is on the rail.
     .onChange(of: phone.lit) { _, lit in if lit != nil { tab = .rail } }
-    .onAppear { if phone.lit != nil { tab = .rail } }
+    .onAppear {
+      if phone.lit != nil { tab = .rail }
+      phone.fillChat(id)
+    }
     .navigationTitle(id == HOME ? "Home" : brain.spaces[id]?.name ?? "")
     .navigationBarTitleDisplayMode(.inline)
     .toolbarBackground(SIS.band, for: .navigationBar)

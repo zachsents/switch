@@ -42,8 +42,11 @@ struct SwitchboardApp: App {
       case .background:
         Trail.shared.note("background")
         backgrounded = Date()
+        Phone.shared.behind()
       case .inactive:
         Trail.shared.note("inactive")
+        // Swiped away from here, it's ended with no more said.
+        Phone.shared.keep()
       @unknown default:
         break
       }
@@ -92,7 +95,10 @@ final class Phone {
   var portal: String?
   /// An action item a notification or link pointed at, scrolled to on its space's board.
   var lit: String?
-  /// An item asked for before the brain was read: opened once it is.
+  /// Whether what's held is the core's latest: not once it's been out of sight, or out of reach, till
+  /// the core has said so again. An ask that isn't held may only not be here yet.
+  private(set) var current = false
+  /// An item asked for before the core said what's open now: opened once it has.
   @ObservationIgnored private var wanted: String?
   @ObservationIgnored private var started = false
   /// A line of each space's chat to bring into view and ring, by seq: what find opened.
@@ -125,10 +131,7 @@ final class Phone {
       }
     ) { [weak self] types in
       self?.sync?.watch(types)
-    }
-    brain.watchers.append { [weak self] e in
-      // A card taken out of the queue to be reworked, or put back, counts as closed or open does.
-      if e.type == "item.closed" || e.type == "item.revised", let self { Push.shared.tidy(open: Set(self.brain.actions.keys)) }
+      self?.changed()
     }
     if let credential = Credential.load() {
       connect(credential)
@@ -142,12 +145,12 @@ final class Phone {
   }
 
   func active(long: Bool) {
+    idle(after: nil)
     sync?.wake(long ? .activeLong : .activeProbe)
     guard sync != nil else { return }
     emit("iphone.opened", ["device": .string(device)])
     Push.shared.woke()
     Places.shared.look()
-    if brain.ready { Push.shared.tidy(open: Set(brain.actions.keys)) }
   }
 
   // MARK: Pairing
@@ -163,19 +166,24 @@ final class Phone {
   private func connect(_ credential: Credential) {
     sync?.stop()
     brain.reset()
+    widgets.reset()
+    current = false
     self.credential = credential
     let sync = Sync(credential: credential, source: "iphone")
+    sync.front = { [weak self] in self?.here ?? HOME }
     sync.onSnapshot = { [weak self] seq, state in self?.snapshot(seq, state) }
-    sync.onEvents = { [brain] events in
-      brain.apply(events)
-      if let first = events.first { Net.shared.events(events.count, from: first.time) }
+    sync.onEvents = { [weak self] events in self?.came(events) }
+    sync.onMissed = { [weak self] missed in self?.missed(missed) }
+    sync.onCurrent = { [weak self] in self?.caughtUp() }
+    sync.onLost = { [weak self] in
+      self?.current = false
+      self?.idle(after: nil)
     }
     sync.onLink = { [brain] link in brain.link = link }
     sync.onUnauthorized = { [weak self] in self?.unpaired() }
     self.sync = sync
-    sync.start()
     Outbox.shared.use(sync)
-    Task { await widgets.list() }
+    resume(sync)
     if started {
       Push.shared.connected()
     } else {
@@ -187,14 +195,114 @@ final class Phone {
     emit("iphone.opened", ["device": .string(device)])
   }
 
+  /// Opens on what the last run held, then has the core send what came after.
+  private func resume(_ sync: Sync) {
+    Task {
+      let last = await Last.read(Outbox.key(sync.credential.core))
+      guard self.sync === sync else { return }
+      if let last {
+        brain.hold(last.seq, last.held)
+        widgets.offer(last.offered)
+        brain.readAhead()
+        Net.shared.kept()
+        Net.shared.look()
+      }
+      sync.start(from: last?.seq, stale: last?.stale == true)
+    }
+  }
+
+  private func came(_ events: [StoredEvent]) {
+    brain.apply(events)
+    Net.shared.events(events.count)
+    // A card taken out of the queue to be reworked, or put back, counts as closed or open does.
+    if events.contains(where: { $0.type == "item.closed" || $0.type == "item.revised" }) { tidy() }
+    changed()
+  }
+
+  /// No notification of an ask that isn't open.
+  private func tidy() { Push.shared.tidy(open: Set(brain.actions.keys)) }
+
   private func snapshot(_ seq: Int, _ state: Snapshot) {
     brain.applySnapshot(seq, state)
     Net.shared.snapshot()
     brain.readAhead()
-    Push.shared.tidy(open: Set(brain.actions.keys))
+    widgets.missed(nil)
+    changed()
+    keep()
+  }
+
+  private func missed(_ missed: Missed) {
+    brain.catchUp(missed.seq, missed.threads, missed.jobs)
+    widgets.missed(missed.types)
+    changed()
+  }
+
+  /// What's held is the core's latest: what waited for that goes ahead.
+  private func caughtUp() {
+    // Behind, it's only so until iOS suspends the app.
+    current = UIApplication.shared.applicationState != .background
+    if current { idle(after: Self.settled) }
+    Net.shared.look()
+    tidy()
+    widgets.connected()
+    if case .thread(let id) = path.last { latestItems(id) }
     if let wanted {
       self.wanted = nil
       openItem(wanted, in: nil)
+    }
+  }
+
+  /// How long after that the page is taken to have all it asked for.
+  private static let settled = 5.0
+  @ObservationIgnored private var idling: Task<Void, Never>?
+
+  /// The link's own from then on, for the app's reports: not while someone waits for what's on screen.
+  private func idle(after seconds: Double?) {
+    idling?.cancel()
+    Outbox.shared.idle = false
+    guard let seconds else { return }
+    idling = Task {
+      try? await Task.sleep(for: .seconds(seconds))
+      if !Task.isCancelled { Outbox.shared.idle = true }
+    }
+  }
+
+  // MARK: What's held, kept for the next run
+
+  @ObservationIgnored private var keeping: Task<Void, Never>?
+  @ObservationIgnored private var unkept = false
+  /// How often it's kept in front, should iOS end the app there: on leaving, it always is.
+  private static let keepEvery = 60.0
+
+  private func changed() {
+    unkept = true
+    guard keeping == nil else { return }
+    keeping = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(Self.keepEvery))
+      if !Task.isCancelled { self?.keep() }
+    }
+  }
+
+  /// Out of sight.
+  func behind() {
+    current = false
+    idle(after: 0)
+    keep()
+  }
+
+  /// What's held now, if it isn't kept yet.
+  func keep() {
+    keeping?.cancel()
+    keeping = nil
+    guard unkept, brain.ready, let sync else { return }
+    unkept = false
+    let last = Last(
+      core: Outbox.key(sync.credential.core), seq: brain.seq, stale: sync.stale, held: brain.held, offered: Array(widgets.offered.values))
+    // Suspended moments after it's left, unless iOS is told there's something to finish.
+    let task = UIApplication.shared.beginBackgroundTask(withName: "Keep")
+    Task {
+      await last.keep()
+      UIApplication.shared.endBackgroundTask(task)
     }
   }
 
@@ -222,6 +330,10 @@ final class Phone {
     credential = nil
     Outbox.shared.use(nil)
     brain.reset()
+    keeping?.cancel()
+    keeping = nil
+    unkept = false
+    Last.forget()
     path = []
     finding = false
     pairing.cancel()
@@ -446,31 +558,67 @@ final class Phone {
     let chat = brain.chats[space] ?? Chat(more: true)
     guard chat.more else { return }
     let before = chat.lines.first?.seq ?? Int.max
-    pageOnce("chat:\(space)", "chat", ["space": .string(space), "before": .number(Double(before))]) { [brain] in
-      brain.addChatPage(space, $0)
+    pageOnce("chat:\(space):\(before)", "chat", ["space": .string(space), "before": .number(Double(before))]) { [brain] in
+      brain.addChatPage(space, $0, before: before)
     }
   }
 
-  /// Pages in a thread's transcript: the latest when it opens, then older as the user scrolls up.
+  /// The lines of a chat a page brings (the core's `CHAT_PAGE`): a snapshot has fewer of the ones
+  /// that weren't on screen.
+  private static let chatPage = 50
+
+  /// A chat comes on screen: the rest of its latest page, before it's scrolled up to.
+  func fillChat(_ space: String) {
+    guard let chat = brain.chats[space], chat.lines.count < Self.chatPage else { return }
+    olderChat(space)
+  }
+
+  /// The latest of a thread's transcript, unless it's held as it stands. A thread not held (it ended
+  /// before the phone's snapshot) comes with it.
+  func latestItems(_ thread: String) {
+    guard brain.threads[thread]?.loaded != true else { return }
+    items(thread, before: .max)
+  }
+
+  /// Pages in a thread's transcript as the user scrolls up.
   func olderItems(_ thread: String) {
-    guard let t = brain.threads[thread], !t.loaded || t.more else { return }
-    let before = t.loaded ? Double(t.items.first?.seq ?? Int.max) : Double(Int.max)
-    pageOnce("thread:\(thread)", "thread", ["thread": .string(thread), "before": .number(before)]) { [brain] in
-      brain.addThreadPage(thread, $0)
+    guard let t = brain.threads[thread], t.loaded else { return latestItems(thread) }
+    if t.more { items(thread, before: t.items.first?.seq ?? .max) }
+  }
+
+  private func items(_ thread: String, before: Int) {
+    pageOnce("thread:\(thread):\(before)", "transcript", ["thread": .string(thread), "before": .number(Double(before))]) { [brain] in
+      brain.addThreadPage(thread, $0, before: before)
+    }
+  }
+
+  /// Steps of a thread whole: the core sends them cut to what their lines say.
+  func wholeItems(_ thread: String, _ items: [Item]) {
+    let cut = items.filter(\.cut).map(\.seq)
+    guard !cut.isEmpty else { return }
+    pageOnce("entries:\(cut)", "entries", ["thread": .string(thread), "seqs": .array(cut.map { .number(Double($0)) })]) { [brain] in
+      brain.addEntries(thread, $0)
     }
   }
 
   // MARK: Going places
 
-  /// Whether the page in front has what it shows: the chat of its space, its thread's transcript.
+  /// Whether the page in front has something to show: the chat of its space, its thread's transcript.
   var showing: Bool {
     guard brain.ready else { return false }
     return switch path.last {
     case nil: brain.chats[HOME] != nil
     case .space(let id): brain.chats[id] != nil
-    case .thread(let id): brain.threads[id]?.loaded == true
+    case .thread(let id): brain.threads[id].map { $0.loaded || !$0.items.isEmpty } ?? false
     case .memory, .system: true
     }
+  }
+
+  /// Whether that's all of it, as the core has it now: a transcript is paged in as it's opened.
+  var whole: Bool {
+    guard current else { return false }
+    guard case .thread(let id) = path.last else { return showing }
+    return brain.threads[id]?.loaded == true
   }
 
   /// The space the page in front is in.
@@ -516,10 +664,10 @@ final class Phone {
     Net.shared.opening(route.screen)
   }
 
-  /// An action item's space, scrolled to the item. Before the brain's read, once it is.
+  /// An action item's space, scrolled to the item; one not held, once the core has said what's open.
   func openItem(_ item: String, in space: String?) {
     guard let to = (brain.actions[item] ?? brain.revising[item])?.space ?? space else {
-      if !brain.ready { wanted = item }
+      if !current { wanted = item }
       return
     }
     lit = item
@@ -550,12 +698,7 @@ final class Phone {
     case "space": openSpace(id.isEmpty ? HOME : id, at: value("seq").flatMap { Int($0) })
     case "ws", "workspace": open(.space(spaceNamed(id)))
     case "thread": open(.thread(id))
-    case "work":
-      if let t = [id, "sb:\(id)", "space:\(id)"].first(where: { brain.threads[$0] != nil }) {
-        open(.thread(t))
-      } else {
-        open(.space(HOME))
-      }
+    case "work": openThread(id, or: HOME)
     case "item":
       openItem(id, in: nil)
       asking = id
@@ -565,13 +708,29 @@ final class Phone {
       if brain.actions[id] != nil || brain.revising[id] != nil {
         openItem(id, in: nil)
         asking = id
-      } else if let t = [id, "sb:\(id)", "space:\(id)"].first(where: { brain.threads[$0] != nil }) {
-        open(.thread(t))
       } else {
-        open(.space(spaceNamed(id)))
+        openThread(id, or: spaceNamed(id))
       }
     case "pass": passToAdd = id
     default: open(.space(HOME))
+    }
+  }
+
+  /// The thread a link's id names, or `space` when none is. One that ended a while ago isn't held:
+  /// the core's asked for it, and it opens unless the user has gone elsewhere by then.
+  private func openThread(_ id: String, or space: String) {
+    let names = [id, "sb:\(id)", "space:\(id)"]
+    if let held = names.first(where: { brain.threads[$0] != nil }) { return open(.thread(held)) }
+    guard space == HOME, let sync else { return open(.space(space)) }
+    let from = path
+    Task {
+      for name in names {
+        guard let page = try? await sync.page("transcript", ["thread": .string(name)]), !page["row"].isNull else { continue }
+        brain.addThreadPage(name, page, before: .max)
+        if path == from { open(.thread(name)) }
+        return
+      }
+      if path == from { open(.space(HOME)) }
     }
   }
 

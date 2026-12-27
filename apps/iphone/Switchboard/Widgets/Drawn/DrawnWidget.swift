@@ -103,6 +103,8 @@ import SwiftUI
   /// What it asked of a view that isn't drawn yet.
   @ObservationIgnored private var waiting: [String: Asked.What] = [:]
   @ObservationIgnored var perform: (Jot.Effect) -> Void = { _ in }
+  /// It's on screen again.
+  @ObservationIgnored var sighted: () -> Void = {}
   /// Opens an address as the page it's drawn in does.
   @ObservationIgnored var opens: ((URL) -> Void)?
   /// Another widget it opened over itself.
@@ -310,7 +312,9 @@ import SwiftUI
 
   func appeared() {
     drawn += 1
-    if drawn == 1 { after(engine.tick(Self.now)) }
+    guard drawn == 1 else { return }
+    after(engine.tick(Self.now))
+    sighted()
   }
 
   func gone() {
