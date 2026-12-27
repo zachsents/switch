@@ -17,6 +17,7 @@ import XCTest
 
   override func tearDown() async throws {
     window.isHidden = true
+    window.rootViewController = nil
     phone.chatAt[HOME] = nil
     phone.brain.reset()
   }
@@ -179,6 +180,8 @@ import XCTest
     let page = try await open()
     var (first, last) = (300, 359)
     for y in [0, 60, 400, 2000] as [CGFloat] {
+      // The ones changed at the last place, in view at this one, as they were.
+      hold(1000, lines(first, last - first + 1, long: true))
       try await fly(page, to: top(page) + y)
       XCTAssertLessThan(bare(try look(page, new: true)), 60, "nothing there, \(y) from its top")
       first -= 50
