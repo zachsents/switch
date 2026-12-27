@@ -28,18 +28,30 @@ struct ChatPane: View {
   /// the user moves.
   @State private var shown: Int?
   @State private var pinned = false
-  /// The oldest line when older ones were asked for, until they're in: held to the bottom meanwhile,
-  /// so they come in above what's in view without moving it.
-  @State private var paging: Int?
   /// The line an emoji reaction is being chosen for, on the emoji keyboard.
   /// The line (and the file of it) an emoji is being chosen for.
   @State private var emojiFor: (seq: Int, file: Int?)?
   /// The unsent lines opened to their words, and the edited ones to their earlier words.
   @State private var opened: Set<Int> = []
-  /// How many of its latest lines it draws: opening a space made every bubble's views at once (its
-  /// on-device stall stacks are all bubbles being made and measured), so it opens on the latest
-  /// few and takes the rest in a screenful at a time as it's scrolled up to them.
+  /// How many of its latest lines it draws, while it's kept at them: opening a space made every
+  /// bubble's views at once (its on-device stall stacks are all bubbles being made and measured), so
+  /// it opens on the latest few and takes the ones above in as its top comes near what's in view.
   @State private var window = Self.opening
+  /// Scrolled up, the oldest it draws: a line that landed pushed one out at the top, and moved what's
+  /// in view.
+  @State private var oldest: Int?
+  /// How many of `ahead` it has drawn above what's in view. By where its top is, not by the lazy stack
+  /// making it: that did so when it liked, and a chat stayed at its first few lines.
+  @State private var room = 0
+  /// In screens. Short of the first its top's in view. Under a finger it takes more in below the second, so
+  /// it isn't stopped at the top of what's drawn; at rest below the third, so a finger seldom meets lines
+  /// coming in (each time costs it a frame).
+  private static let ahead: [CGFloat] = [0, 1.5, 4]
+  /// Over its oldest line and its page's top while it's scrolled up, so never seen. SwiftUI keeps what's
+  /// in view where it is as lines come in above it, unless its stack's very top is in view: with this it
+  /// never is. A header, and pinned, so it's always made: a row's height is a guess till then.
+  private static let above: CGFloat = 200
+  @State private var scroller = Scroller()
   /// Unscrolled, it takes the lines above in a few at a time, a frame of their own each: on the
   /// phone, the first open of a launch spent a 217 ms frame on 16 at once, 120 ms in.
   private static let few = 4
@@ -52,14 +64,19 @@ struct ChatPane: View {
   /// A screenful: the lines above it a beat later.
   private static let first = 8
 
-  /// What its growth waits on: how many it draws, and whether it holds more (a chat that came in
-  /// after the page opened stayed at its first few).
+  /// What it takes more in on: how many it draws, the oldest of them, whether it holds more, how many
+  /// of `ahead` are drawn, and whether it's kept at its latest.
   private struct Growth: Equatable {
     let window: Int
+    let from: String?
     let more: Bool
+    let room: Int
+    let following: Bool
   }
-  /// The top of the drawn lines is in view (or about to be, as the lazy stack made it).
-  @State private var topInView = false
+
+  /// Whether more may come in now. Not while it's kept to its end and away from it: they'd take it back.
+  /// Asked as it's about to, not in the body: a finger's coming and going would have it drawn again.
+  private var wanted: Bool { room < Self.ahead.count - (touched ? 1 : 0) && (!following || atBottom) }
 
   /// How long after it's sent a message of the user's can be edited or unsent (the core's `CHANGE_MS`).
   private static let changeMs: Double = 10 * 60_000
@@ -103,8 +120,31 @@ struct ChatPane: View {
   /// sideways).
   private static let match = UnitPoint(x: 0, y: 0.5)
 
-  private func toLatest() {
-    following = true
+  /// The first of its lines it may draw: not the oldest it holds, while there are older ones, unless it's
+  /// the one find opened. Whether the time stands over that one, and which asks come before it, turns on
+  /// the line before it.
+  private func top(_ lines: [Brain.ChatLine]) -> Int {
+    root == nil && lines.count > Self.first && brain.chatHeld(id)?.more == true && lines.first?.line.seq != phone.chatAt[id] ? 1 : 0
+  }
+
+  /// Where in its lines what it draws begins.
+  private func start(_ lines: [Brain.ChatLine]) -> Int {
+    max(top(lines), oldest.flatMap { o in lines.firstIndex { $0.line.seq >= o } } ?? lines.count - window)
+  }
+
+  /// Kept to its latest, or left where the user scrolled it.
+  private func follow(_ now: Bool, _ lines: [Brain.ChatLine]) {
+    guard now != following else { return }
+    let from = start(lines)
+    if now { window = max(window, lines.count - from) }
+    oldest = now ? nil : lines.dropFirst(from).first?.line.seq
+    following = now
+    // Whatever moved it: SwiftUI took it back to its end at the next change of size.
+    if !now { position.isPositionedByUser = true }
+  }
+
+  private func toLatest(_ lines: [Brain.ChatLine]) {
+    follow(true, lines)
     pinned = false
     position.scrollTo(edge: .bottom)
   }
@@ -112,9 +152,9 @@ struct ChatPane: View {
   /// To the line find opened, paging older chat in until it's held.
   private func settle(_ lines: [Brain.ChatLine]) {
     guard root == nil, let at = phone.chatAt[id], at != shown else { return }
-    following = false
+    follow(false, lines)
     if let n = lines.firstIndex(where: { $0.line.seq == at && $0.pending == nil }) {
-      window = max(window, lines.count - n + 4)
+      oldest = lines[min(start(lines), max(0, n - Self.few))].line.seq
       shown = at
       pinned = true
       position.scrollTo(id: String(at), anchor: Self.match)
@@ -123,10 +163,9 @@ struct ChatPane: View {
     }
   }
 
-  /// Older lines above the drawn ones: the next held ones, or the core's.
-  private func more(_ drawn: [Brain.ChatLine], _ lines: [Brain.ChatLine], by: Int = Self.few) {
-    paging = drawn.first?.line.seq ?? 0
-    if drawn.count < lines.count { window += touched ? min(by, Self.scrolled) : by } else { phone.olderChat(id) }
+  /// More of what it holds comes in above what it draws.
+  private func grow(_ lines: [Brain.ChatLine], by: Int) {
+    if following { window += by } else { oldest = lines.dropFirst(max(top(lines), start(lines) - by)).first?.line.seq }
   }
 
   var body: some View { Perf.timed("ChatPane") { timedBody } }
@@ -138,12 +177,17 @@ struct ChatPane: View {
         row.line.seq == seq || row.line.replyTo.contains { $0.anchor?.parent == true && $0.sourceSeq == seq }
       }
     } ?? channel
-    let drawn = lines.count > window ? Array(lines.suffix(window)) : lines
+    let from = start(lines)
+    let more = from > top(lines)
+    let drawn = from > 0 ? Array(lines[from...]) : lines
     let last = lines.last(where: { !$0.line.agent && $0.pending == nil && $0.line.quiet == nil && $0.line.home == id })
     let passes = brain.passes.filter { root == nil && $0.space == id }
     let mine = id == HOME ? SIS.own : brain.station(id).ink
     // Only the find bar's current match is marked.
     let ringed = phone.findingIn == id ? phone.chatAt[id] : nil
+    // None while it's kept at its end, which it came to rest short of with it.
+    let above = following ? 0 : Self.above
+    let opening = following && window == Self.opening
     let runs = Runs.of(lines)
     let title = brain.spaces[id]?.name ?? ""
     // Its asks, each where it was raised.
@@ -162,59 +206,49 @@ struct ChatPane: View {
         .opacity(0)
       }
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 0) {
-          if drawn.count < lines.count || (root == nil && brain.chatHeld(id)?.more != false) {
-            // Only scrolled up to does it take more at once: on opening, the lazy stack made the top
-            // with the rest and it grew the window 16 lines at a time within the same frame, every
-            // line made before the first frame showed (on the phone: all 55 bubbles, 270 ms). Shown
-            // without a scroll, it takes another screenful a beat later, a frame of its own each.
-            Color.clear.frame(height: 1)
-              .onAppear {
-                topInView = true
-                if touched || drawn.count >= lines.count { more(drawn, lines) }
+        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+          Section {
+            ForEach(drawn) { l in
+              let lead = runs.leads[l.id] ?? .apart
+              VStack(alignment: .leading, spacing: 0) {
+                ForEach(asks.before[l.id] ?? []) { a in AskInChat(phone: phone, item: a).padding(.bottom, 12) }
+                if case .gap(let time) = lead { GapTime(time: time) }
+                entry(l, mine: mine, ringed: ringed, lead: lead, tail: runs.ends.contains(l.id), title: title, edit: root == nil && l.id == last?.id,
+                  undelivered: l.id == last?.id ? brain.undelivered(id) : nil)
               }
-              .onDisappear { topInView = false }
-            // A new one each time more come in, so it asks again if it's still in view.
-            .id("top-\(drawn.first?.id ?? "")")
-          }
-          ForEach(drawn) { l in
-            let lead = runs.leads[l.id] ?? .apart
-            VStack(alignment: .leading, spacing: 0) {
-              ForEach(asks.before[l.id] ?? []) { a in AskInChat(phone: phone, item: a).padding(.bottom, 12) }
-              if case .gap(let time) = lead { GapTime(time: time) }
-              entry(l, mine: mine, ringed: ringed, lead: lead, tail: runs.ends.contains(l.id), title: title, edit: root == nil && l.id == last?.id,
-                undelivered: l.id == last?.id ? brain.undelivered(id) : nil)
+              // Every row the column's full width, so none moves it sideways.
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.top, lead == .run ? 2 : lead == .apart ? 12 : 0)
             }
-            // Every row the column's full width, so none moves it sideways.
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, lead == .run ? 2 : lead == .apart ? 12 : 0)
+          } header: {
+            if above > 0 { Color.clear.frame(height: above).allowsHitTesting(false) }
           }
-          if window > Self.opening {
+          if !opening {
             ForEach(asks.after) { a in AskInChat(phone: phone, item: a).padding(.top, 12) }
             ForEach(passes) { p in PassRow(phone: phone, pass: p).padding(.top, 12) }
           }
           // Typing until its reply lands.
-          if window > Self.opening, root == nil, let since = brain.typingSince(id), !lines.contains(where: { $0.line.agent && $0.line.from == nil && $0.line.time >= since }) {
+          if !opening, root == nil, let since = brain.typingSince(id), !lines.contains(where: { $0.line.agent && $0.line.from == nil && $0.line.time >= since }) {
             Typing().padding(.top, 12)
           }
         }
         .scrollTargetLayout()
         .padding(.horizontal, SIS.inset)
-        .padding(.top, 4)
+        .padding(.top, 4 - above)
         .padding(.bottom, 12)
+        .scrolled(by: scroller)
       }
       .scrollPosition($position)
-      // Leading, not centred: a change of width never moves it sideways. Following, or paging older
-      // lines in above, a change of size keeps the bottom where it is; scrolled up, the top, so what
-      // comes in below (a line, a reaction, an edit) moves nothing.
+      // Leading, not centred: a change of width never moves it sideways. Following, a change of size
+      // keeps the bottom where it is; scrolled up, the top, so what comes in below (a line, a reaction,
+      // an edit) moves nothing.
       .defaultScrollAnchor(.bottomLeading)
-      .defaultScrollAnchor(following || paging != nil ? .bottomLeading : .topLeading, for: .sizeChanges)
+      .defaultScrollAnchor(following ? .bottomLeading : .topLeading, for: .sizeChanges)
       .scrollDismissesKeyboard(.interactively)
       .onScrollPhaseChange { _, now in
         let moving = now == .tracking || now == .interacting || now == .decelerating
         Perf.shared.scrolling(moving)
-        if moving, !touched, brain.chatHeld(id)?.more == false { paging = nil }
-        if touched, !moving { following = atBottom }
+        if touched, !moving { follow(atBottom, lines) }
         if moving { pinned = false }
         touched = moving
       }
@@ -222,13 +256,19 @@ struct ChatPane: View {
         g.visibleRect.maxY >= g.contentSize.height - 24
       } action: { _, bottom in
         atBottom = bottom
-        if touched { following = bottom }
+        // Or on its way up from a tap on the status bar.
+        if touched || scroller.flying { follow(bottom, lines) }
+      }
+      .onScrollGeometryChange(for: Int.self) { g in
+        Self.ahead.count { g.visibleRect.minY >= g.containerSize.height * $0 }
+      } action: { _, now in
+        room = now
+        // Sent to its top by a tap on the status bar, which no phase tells of.
+        if pinned, scroller.flying { (pinned, position.isPositionedByUser) = (false, true) }
       }
       .onScrollGeometryChange(for: [CGFloat].self) { g in
         [g.contentSize.height, g.containerSize.height]
       } action: { _, _ in
-        // Its oldest held line, not the whole chat made again: this runs at every change of size.
-        if let was = paging, drawn.first?.line.seq != was { paging = nil }
         if touched { return }
         if following {
           position.scrollTo(edge: .bottom)
@@ -236,15 +276,27 @@ struct ChatPane: View {
           position.scrollTo(id: String(shown), anchor: Self.match)
         }
       }
-      .task(id: Growth(window: window, more: window < lines.count)) {
-        if window < Self.first {
-          await Frames.pass()
-          if !Task.isCancelled, window < Self.first { window += Self.few }
-          return
+      .task(id: Growth(window: window, from: drawn.first?.id, more: more, room: room, following: following)) {
+        await Frames.pass()
+        if Task.isCancelled { return }
+        if following ? window < Self.first : more && drawn.count < Self.first { return grow(lines, by: Self.few) }
+        // Once the push has settled, then a few more each beat while there's room for them.
+        if !drawn.isEmpty { try? await Task.sleep(for: .milliseconds(drawn.count <= Self.first ? 420 : 30)) }
+        while !Task.isCancelled, room < Self.ahead.count {
+          var wait = 30
+          if wanted, !more {
+            // All it holds is drawn: the core's older ones, asked for again if they didn't come. Kept at its
+            // end, as most are, only with little above.
+            guard root == nil, brain.chatHeld(id)?.more != false, !following || room < Self.ahead.count - 1 else { return }
+            phone.olderChat(id)
+            wait = 1000
+          } else if wanted, !scroller.flying, !scroller.pulled {
+            // Pulled down past its top, or on its way up there from a tap on the status bar, it isn't kept
+            // where it is.
+            return grow(lines, by: touched ? Self.scrolled : Self.few)
+          }
+          try? await Task.sleep(for: .milliseconds(wait))
         }
-        // Once the push has settled, then a few more each beat while the top's still in view.
-        try? await Task.sleep(for: .milliseconds(window == Self.first ? 450 : touched ? 50 : 60))
-        if !Task.isCancelled, topInView, window < lines.count { more(drawn, lines, by: Self.few) }
       }
       .onChange(of: lines.count) {
         Perf.shared.lines = lines.count
@@ -267,7 +319,7 @@ struct ChatPane: View {
         if root == nil, phone.chatAt[id] != nil {
           settle(lines)
         } else if !positioned {
-          toLatest()
+          toLatest(lines)
         }
         positioned = true
       }
@@ -276,7 +328,7 @@ struct ChatPane: View {
         attaches: true, editing: editing?.text, suggestion: root == nil ? suggestion : nil, onCancel: { editing = nil }
       ) { words, files, replies in
         editError = nil
-        toLatest()
+        toLatest(lines)
         guard let was = editing else {
           if let root {
             phone.post(id, words, files, [root] + replies)
