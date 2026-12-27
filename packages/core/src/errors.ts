@@ -83,10 +83,21 @@ const keep = (db: Database, r: ErrorReport, seq: number, time: number) => {
     seq,
     r.test === true ? 1 : 0,
   )
-  db.query(
+  // A count that waited for a link spans from its first time to now: spread over those hours, so
+  // a day's worth arriving at once is no spike.
+  const hourly = db.query(
     `INSERT INTO error_hours (key, hour, n) VALUES (?, ?, ?)
      ON CONFLICT (key, hour) DO UPDATE SET n = n + excluded.n`,
-  ).run(key, Math.floor(time / HOUR), r.count)
+  )
+  const first = Math.floor(at / HOUR)
+  const hours = Math.floor(time / HOUR) - first + 1
+  const upTo = (i: number) => Math.floor((r.count * i) / hours)
+  for (let i = 0; i < hours; i += 1) {
+    const n = upTo(i + 1) - upTo(i)
+    if (n > 0) {
+      hourly.run(key, first + i, n)
+    }
+  }
 }
 
 const clientStack = (p: typeof ClientCrashed.payload.Type) => {
