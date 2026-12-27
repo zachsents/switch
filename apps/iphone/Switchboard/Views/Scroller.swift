@@ -6,8 +6,12 @@ final class Scroller {
 
   /// Moving by UIKit's own hand (a tap on the status bar), which sets each frame's place whatever comes in.
   var flying: Bool { view?.isScrollAnimating == true }
-  /// Pulled down past its page's top.
-  var pulled: Bool { view.map { $0.contentOffset.y < -$0.adjustedContentInset.top - 1 } ?? false }
+  /// Pulled down past where its page rests at its top: at its end, for one shorter than the view.
+  var pulled: Bool {
+    guard let view else { return false }
+    let inset = view.adjustedContentInset
+    return view.contentOffset.y < min(-inset.top, view.contentSize.height + inset.bottom - view.bounds.height) - 1
+  }
 }
 
 extension View {
