@@ -248,6 +248,8 @@ const toCore = Schema.Union([
   }),
   /** The command lines of its processes that loop with sleep, every minute (loops.ts). */
   Schema.Struct({ t: Schema.Literal("loops"), commands: Schema.Array(Schema.String) }),
+  /** The works whose turns' commands ran in the last minute (worked.ts). */
+  Schema.Struct({ t: Schema.Literal("worked"), works: Schema.Array(Schema.String) }),
   /** Failures this host's process saw itself (brain errors.ts), counted. */
   Schema.Struct({ t: Schema.Literal("errors"), reports: Schema.Array(ErrorReported.payload) }),
   Schema.Struct({ t: Schema.Literal("packed"), id: Schema.String, ...piece }),

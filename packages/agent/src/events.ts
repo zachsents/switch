@@ -136,6 +136,13 @@ export const TurnBegun = defineEvent(
   Schema.Struct({ thread: ThreadId, turn: TurnId }),
 )
 
+/**
+ * What a turn started moved, whatever the turn itself says: a subagent said or did something
+ * (`turn.ts`), or a command of its ran (core's worked.ts). At most one a minute from each. A turn that
+ * ended its step on words and waits for what it left in the background records nothing else.
+ */
+export const TurnMoved = defineEvent("turn.moved", 1, Schema.Struct({ thread: ThreadId }))
+
 const decodeTag = Schema.decodeUnknownOption(Schema.fromJsonString(ModelTag))
 
 /** Each turn's model, the latest it ran on. */
@@ -1203,6 +1210,7 @@ export const agentConfig = {
     ThreadSession,
     TurnStarted,
     TurnBegun,
+    TurnMoved,
     TurnModel,
     TurnDelta,
     TurnText,

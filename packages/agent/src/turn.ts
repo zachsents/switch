@@ -9,6 +9,7 @@ import {
   STOPPED,
   TurnDelta,
   TurnEnded,
+  TurnMoved,
   TurnResult,
   TurnText,
   TurnTool,
@@ -17,6 +18,8 @@ import type { Thread, TurnEnd, TurnStatus, Usage } from "./events.ts"
 import { choosesEnd, posted, UNCHOSEN, UNSAID, UNSENT } from "./choice.ts"
 
 const MAX_OUTPUT = 16_000
+/** A subagent at work is recorded once in this long. */
+const MOVED_MS = 60_000
 
 export interface Running {
   readonly id: TurnId
@@ -27,6 +30,8 @@ export interface Running {
   /** Its own tool calls under way, by id: when each began (ms). A steer waits for them (`steerPriority`). */
   readonly tools: Map<string, number>
   background: number
+  /** When a subagent of its last moved, as recorded (`turn.moved`). */
+  movedAt: number
   /** Of those, the ones that carry the user's words (or pick up a reply owed to them). */
   readonly owed: Set<string>
   /** Whether the step under way answers one of them. */
@@ -79,6 +84,7 @@ export const newTurn = (thread: Thread): Running => ({
   pending: new Map(),
   tools: new Map(),
   background: 0,
+  movedAt: 0,
   owed: new Set(),
   answering: false,
   sensed: new Set(),
@@ -418,6 +424,16 @@ export const takesUp = (t: Running, batch: readonly CliMessage[]) =>
       m.type === "stream_event",
   )
 
+/** A subagent's message as `turn.moved`, unless one was recorded within the minute. */
+const childMoved = (t: Running): Incoming[] => {
+  const now = Date.now()
+  if (now - t.movedAt < MOVED_MS) {
+    return []
+  }
+  t.movedAt = now
+  return [event(`${t.id}:moved:${now}`, TurnMoved.type, { thread: t.thread.thread })]
+}
+
 /** A batch of output as brain events, with the turn's end when it ended. */
 export const absorb = (t: Running, batch: readonly CliMessage[]) => {
   const drafts: Incoming[] = []
@@ -450,6 +466,8 @@ export const absorb = (t: Running, batch: readonly CliMessage[]) => {
     } else if (own) {
       flush(true)
       absorbMessage(t, m, add, state)
+    } else {
+      drafts.push(...childMoved(t))
     }
   }
   flush(false)

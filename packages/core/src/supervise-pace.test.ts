@@ -28,6 +28,7 @@ const task = (over: Partial<Watched>): Watched => ({
   unbegun: false,
   lastAt: now - 10_000,
   lastWhat: "Bash",
+  movedAt: null,
   pending: null,
   outcomeAt: now - MIN,
   outcomes: 6,
