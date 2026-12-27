@@ -70,14 +70,15 @@ const DEPLOY = new Set([
 const HOSTS = new Set(["/hosts", "/hosts/bulk", "/hosts/build"])
 /**
  * Routes that want one thing each: whether a credential is good (any), how a public run came out
- * (any: runs.ts), other agents' MCP server (peer.ts), and a script's own events, with the credential
- * its host gave it (scripts.ts).
+ * (any: runs.ts), other agents' MCP server (peer.ts), and a script's own events and whose work a
+ * folder is, with the credential its host gave it (scripts.ts, owners.ts).
  */
 const FIXED: Readonly<Record<string, string>> = {
   "/auth/self": "any",
   "/runs/ended": "any",
   "/peer": "peer",
   "/events": "script",
+  "/owners": "script",
 }
 
 const loopback = (ip: string) =>

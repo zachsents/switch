@@ -70,7 +70,7 @@ describe("archiveSessions", () => {
     const { root, volume, put, where, there, config } = setUp("moves")
     const long = `a/projects/${"-Users-someone-a-long-folder".repeat(6)}/${id(10)}/subagents/agent-é.jsonl.gz`
     const gone = [
-      `a/projects/p/${id(11)}.jsonl.gz`,
+      `a/projects/p/${id(11)}.jsonl.zst`,
       `a/projects/p/${id(11)}/tool-results/t one.txt.gz`,
       long,
     ].map((rel) => ({ rel, file: put(rel, 6) }))
@@ -153,7 +153,11 @@ describe("dropArchivedSessions", () => {
     expect(readdirSync(there).toSorted()).toEqual(
       [`${named(13)}.files.jsonl`, `${named(13)}.tar`, "notes.tar"].toSorted(),
     )
-    expect(lines(path.join(volume, "Archive/pruned.jsonl")).map((l) => l.path)).toEqual([
+    expect(
+      lines(path.join(volume, "Archive/pruned.jsonl"))
+        .map((l) => String(l.path))
+        .toSorted(),
+    ).toEqual([
       `Archive/test-mac/.switch/accounts/claude/a/${named(16, "-2")}.tar`,
       `Archive/test-mac/.switch/accounts/claude/a/${named(16)}.tar`,
     ])
