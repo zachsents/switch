@@ -16,7 +16,14 @@ import { PROFILES, slowLink } from "./slow-link.ts"
 const split = process.argv.indexOf("--")
 const [repo, simulator, bundle, out] = process.argv.slice(2, split)
 const command = process.argv.slice(split + 1)
-if (split === -1 || out === undefined || repo === undefined || command.length === 0) {
+if (
+  split === -1 ||
+  repo === undefined ||
+  simulator === undefined ||
+  bundle === undefined ||
+  out === undefined ||
+  command.length === 0
+) {
   throw new Error(
     "usage: bun scripts/slow-link-bench.ts <repository> <simulator> <bundle id> <out> -- <command…>",
   )
@@ -53,6 +60,25 @@ const run = async (cmd: string[], cwd = repo) => {
   if (ended !== 0) {
     throw new Error(`${cmd.join(" ")} ended ${ended}`)
   }
+}
+
+/**
+ * The simulator, told to do one thing. A hosted Mac's has stood still at one for good, so what it's at
+ * is said as it begins, and two minutes are enough.
+ */
+const simctl = async (...args: string[]) => {
+  const from = performance.now()
+  console.log(`     simctl ${args.join(" ")}`)
+  const ended = await Bun.spawn(["xcrun", "simctl", ...args], {
+    stdout: "ignore",
+    stderr: "inherit",
+    timeout: 120_000,
+  }).exited
+  const took = `${((performance.now() - from) / 1000).toFixed(1)} s`
+  if (ended !== 0) {
+    throw new Error(`simctl ${args[0]} ended ${ended} after ${took}`)
+  }
+  console.log(`     took ${took}`)
 }
 
 /** Done once `is`, looked at ten times a second for `most` ms. */
@@ -203,9 +229,12 @@ const screenshot = async (kb: number) =>
 const takePhoto = async () => {
   const photo = path.join(dir, "photo.jpg")
   await Bun.write(photo, await drawn(3024, 4032, 500_000).jpeg({ quality: 85 }).bytes())
-  await Bun.$`xcrun simctl addmedia ${simulator} ${photo}`
+  await simctl("addmedia", simulator, photo)
 }
 
+// What the app may see unasked: ahead of the test, while the simulator has nothing else to do.
+await simctl("privacy", simulator, "grant", "photos", bundle)
+await simctl("privacy", simulator, "grant", "location", bundle)
 await run(["bun", path.join(import.meta.dir, "slow-link-brain.ts"), brain])
 await run(["bun", "packages/core/src/main.ts", "prepare"])
 await start()
@@ -250,13 +279,14 @@ const kept = async () => {
 }
 
 const does: Record<string, (of: string) => Promise<string> | string> = {
-  /** The link that pairs the app, through the bad link; it may see the phone's photos and where it is, unasked. */
+  /** The link that pairs the app, through the bad link. */
   pair: async () => {
-    await Bun.$`xcrun simctl privacy ${simulator} grant photos ${bundle}`
-    await Bun.$`xcrun simctl privacy ${simulator} grant location ${bundle}`
-    await takePhoto()
     const { offer } = await ask("/auth/offer", "{}", Schema.Struct({ offer: Schema.String }))
     return `switchboard://pair?core=${encodeURIComponent(`http://127.0.0.1:${LINK}`)}&offer=${offer}`
+  },
+  photo: async () => {
+    await takePhoto()
+    return ""
   },
   /** One bar from here on, its luck the scene's own. */
   begin: (name) => {

@@ -116,6 +116,8 @@ import XCTest
     try await leave()
     try await ask("quiet")
 
+    // The one it sends below, in the phone's library.
+    try await ask("photo")
     for _ in 0..<(given["ROUNDS"].flatMap { Int($0) } ?? 3) {
       app.terminate()
       try await ask("forget")
