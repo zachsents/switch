@@ -265,6 +265,8 @@ struct JotPan: UIGestureRecognizerRepresentable {
   let axis: Jot.Axis
   /// How tall what's dragged is.
   let tall: CGFloat
+  /// How many times further across than down it goes to be sideways.
+  var across: CGFloat = 1
   /// Taller than this, it's a surface the page scrolls under, not a handle.
   nonisolated private static let handle: CGFloat = 176
   /// A finger rested this long on a surface means it, not the page.
@@ -283,6 +285,7 @@ struct JotPan: UIGestureRecognizerRepresentable {
 
   func updateUIGestureRecognizer(_ pan: Pan, context: Context) {
     context.coordinator.axis = axis
+    context.coordinator.across = across
     context.coordinator.surface = tall > Self.handle
     pan.isEnabled = on
   }
@@ -311,13 +314,14 @@ struct JotPan: UIGestureRecognizerRepresentable {
 
   final class Coordinator: NSObject, UIGestureRecognizerDelegate {
     var axis = Jot.Axis.both
+    var across: CGFloat = 1
     var surface = false
 
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
       guard let pan = recognizer as? Pan, let view = pan.view else { return false }
       let by = pan.translation(in: view)
       let v = pan.velocity(in: view)
-      let sideways = abs(by.x) + abs(v.x) / 50 > abs(by.y) + abs(v.y) / 50
+      let sideways = abs(by.x) + abs(v.x) / 50 > (abs(by.y) + abs(v.y) / 50) * across
       let meant = sideways || !surface || ProcessInfo.processInfo.systemUptime - pan.down > JotPan.rest
       switch axis {
       case .across: return sideways
