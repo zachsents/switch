@@ -64,8 +64,16 @@ extension View {
   /// Asks for the rows before `first`, nil while none are wanted; refused, again, less and less often. The ones that
   /// came in last are laid out before it asks: until then little's left above what's in view, and it asked for fifty
   /// more than it had to.
-  func older(before first: (some Equatable)?, _ ask: @escaping () -> Void) -> some View {
-    task(id: first) {
+  func older(before first: (some Equatable)?, _ ask: @escaping () -> Void) -> some View { modifier(Older(first: first, ask: ask)) }
+}
+
+/// A modifier of its own: the tests' module can't link with what SwiftUI's `task` gives, in Release.
+private struct Older<ID: Equatable>: ViewModifier {
+  let first: ID?
+  let ask: () -> Void
+
+  func body(content: Content) -> some View {
+    content.task(id: first) {
       guard first != nil else { return }
       var wait = 1
       await Frames.pass()
