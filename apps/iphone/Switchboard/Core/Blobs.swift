@@ -285,7 +285,7 @@ enum Blobs {
   }
 
   /// A moment, and then for as long as the core's out of reach.
-  private static func backInReach() async throws {
+  static func backInReach() async throws {
     repeat { try await Task.sleep(for: .seconds(2)) } while Phone.shared.brain.link != .open
   }
 

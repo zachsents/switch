@@ -122,6 +122,8 @@ func fitted(_ size: CGSize) -> CGSize {
 enum Drawn {
   nonisolated(unsafe) fileprivate static let pictures = NSCache<NSString, UIImage>()
   nonisolated(unsafe) fileprivate static let frames = NSCache<NSString, Frame>()
+  /// Each picture as it was drawn last, at whatever size, while it's still held.
+  fileprivate static let latest = NSMapTable<NSString, UIImage>.strongToWeakObjects()
 
   final class Frame {
     let still: UIImage
@@ -138,6 +140,8 @@ enum Drawn {
   static func picture(_ key: String, _ scale: CGFloat) -> UIImage? { pictures.object(forKey: "\(key) \(scale)" as NSString) }
 
   static func frame(_ key: String) -> Frame? { frames.object(forKey: key as NSString) }
+
+  static func latest(_ key: String) -> UIImage? { latest.object(forKey: key as NSString) }
 
   /// What was drawn under `from` (a file being sent) is what `blob` draws, now that it's up.
   static func same(_ from: String, as blob: String) {
@@ -204,7 +208,9 @@ struct RemoteImage: View {
       }
     }
     .onChange(of: image) { _, made in
-      if let made { shaped?(made.size) }
+      guard let made else { return }
+      Drawn.latest.setObject(made, forKey: (key ?? url?.absoluteString ?? "") as NSString)
+      shaped?(made.size)
     }
     .task(id: url) {
       guard let url else {
@@ -266,6 +272,9 @@ struct Picture {
     if let attachment { return try await Blobs.file(attachment) }
     return try await ReplyImage.file(alt: alt, link: link)
   }
+
+  /// As it's drawn on a page, while it is.
+  var drawn: UIImage? { Drawn.latest(attachment.map(Drawn.key) ?? Blobs.resolve(link)?.absoluteString ?? "") }
 }
 
 /// A gallery's item: a file or a picture by link, or any other part of a widget, drawn as it is.
@@ -298,10 +307,6 @@ struct Gallery: View {
   /// A slider's place when what holds it keeps it, and where it's told of a new one.
   var start: Int? = nil
   var moved: ((Int) -> Void)? = nil
-  @State private var preview: URL?
-  @State private var files: [URL] = []
-  @State private var opening: Int?
-  @State private var fetching: Task<Void, Never>?
   @State private var index = 0
   @State private var ratio: CGFloat?
   @State private var dragFrom: Int?
@@ -331,7 +336,6 @@ struct Gallery: View {
     Group {
       if slider { scrubbed } else { strip }
     }
-    .quickLookPreview($preview, in: files)
     .onChange(of: start, initial: true) { _, now in if let now, now != index { index = now } }
     .onChange(of: index) { _, now in moved?(now) }
   }
@@ -448,34 +452,16 @@ struct Gallery: View {
             ReplyImage(alt: p.alt, link: p.link, height: height, bare: cell || height == nil, taps: false, fits: height == nil, shaped: shaped)
           }
         }
-        .overlay {
-          if opening == i { ProgressView().tint(SIS.ink) }
-        }
         .onTapGesture { open(i) }
       }
     }
   }
 
-  /// Quick Look on the one tapped as soon as it's here at full size, and the others beside it as each
-  /// comes, the nearest first, while it's open: on one bar of LTE each is some ten seconds. Videos,
-  /// models and other parts aren't among them.
+  /// Quick Look on the one tapped, the others a swipe away. Videos, models and other parts aren't
+  /// among them.
   private func open(_ at: Int) {
-    guard opening == nil, let picture = items[at].picture else { return }
-    fetching?.cancel()
-    opening = at
-    fetching = Task {
-      guard let tapped = try? await picture.file() else { return opening = nil }
-      _ = await Warm.forPreview(tapped)
-      (opening, files, preview) = (nil, [tapped], tapped)
-      var here = [at: tapped]
-      let others = items.indices.filter { i in i != at && items[i].picture.map { !$0.video && !$0.model } == true }
-      for i in others.sorted(by: { abs($0 - at) < abs($1 - at) }) {
-        let file = try? await items[i].picture?.file()
-        guard !Task.isCancelled, preview != nil else { return }
-        if let file { here[i] = file }
-        files = here.sorted { $0.key < $1.key }.map(\.value)
-      }
-    }
+    let stills = items.indices.filter { items[$0].picture.map { !$0.video && !$0.model } == true }
+    Album.show(stills.compactMap { items[$0].picture }, at: stills.firstIndex(of: at) ?? 0)
   }
 }
 
@@ -632,12 +618,12 @@ struct Opens: ViewModifier {
           if opening { ProgressView().tint(SIS.ink) }
         }
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: SIS.radius))
-        .onTapGesture { if taps { fetch { preview = $0 } } }
+        .onTapGesture { if taps { look() } }
         .contextMenu {
           if let t = tapback { TapbackMenu(mine: t.reactions.user, ink: t.ink, onReact: t.react, onEmoji: t.emoji) }
           Button("Copy", systemImage: "doc.on.doc") { fetch { Blobs.copy($0) } }
           Button("Share", systemImage: "square.and.arrow.up") { fetch { shared = Shared(url: $0) } }
-          Button("Quick Look", systemImage: "eye") { fetch { preview = $0 } }
+          Button("Quick Look", systemImage: "eye", action: look)
         }
       if let failure {
         HStack(spacing: 6) {
@@ -650,6 +636,10 @@ struct Opens: ViewModifier {
     }
     .quickLookPreview($preview)
     .sheet(item: $shared) { ShareSheet(url: $0.url).presentationDetents([.medium, .large]) }
+  }
+
+  private func look() {
+    if attachment.kind == .image { Album.show([Picture(attachment: attachment)]) } else { fetch { preview = $0 } }
   }
 
   private func fetch(_ then: @escaping (URL) -> Void) {

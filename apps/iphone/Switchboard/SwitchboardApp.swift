@@ -645,6 +645,7 @@ final class Phone {
   }
 
   func open(_ route: Route) {
+    Album.close()
     switch route {
     case .space(let to): Perf.shared.opening(to == HOME ? "home" : "space", id: to)
     case .thread(let to): Perf.shared.opening("thread", id: to)

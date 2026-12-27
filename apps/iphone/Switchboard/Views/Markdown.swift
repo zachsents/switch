@@ -226,7 +226,6 @@ struct ReplyImage: View {
   /// Fitted whole in a slider's frame, and its size told once it's in.
   var fits = false
   var shaped: ((CGSize) -> Void)? = nil
-  @State private var preview: URL?
   @State private var shared: Shared?
 
   private var url: URL? { Blobs.resolve(link) }
@@ -244,15 +243,16 @@ struct ReplyImage: View {
     RemoteImage(url: url, height: height, bare: bare, fits: fits, shaped: shaped)
       .accessibilityLabel(alt)
       .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: SIS.radius))
-      .onTapGesture { if taps { fetch { preview = $0 } } }
+      .onTapGesture { if taps { look() } }
       .contextMenu {
         Button("Copy", systemImage: "doc.on.doc") { fetch { Blobs.copy($0) } }
         Button("Share", systemImage: "square.and.arrow.up") { fetch { shared = Shared(url: $0) } }
-        Button("Quick Look", systemImage: "eye") { fetch { preview = $0 } }
+        Button("Quick Look", systemImage: "eye", action: look)
       }
-      .quickLookPreview($preview)
       .sheet(item: $shared) { ShareSheet(url: $0.url).presentationDetents([.medium, .large]) }
   }
+
+  private func look() { Album.show([Picture(link: link, alt: alt)]) }
 
   private func fetch(_ then: @escaping (URL) -> Void) {
     Task { if let file = try? await Self.file(alt: alt, link: link) { then(await Warm.forPreview(file)) } }

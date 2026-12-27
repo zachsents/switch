@@ -1,0 +1,154 @@
+import QuickLook
+import SwiftUI
+import Synchronization
+
+/// Pictures whole in Quick Look, opened without waiting for them: each as it's drawn here till its file
+/// is, the one on screen brought down first and then those beside it (on one bar of LTE each is some
+/// ten seconds). SwiftUI's own waits for its files, and goes to another picture when they change.
+final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+  /// The one that's open: Quick Look holds on to neither its source nor its delegate.
+  private static var open: Album?
+
+  private let pictures: [Picture]
+  private let pages: [Page]
+  private let quick = QLPreviewController()
+  /// All the way in.
+  private var up = false
+  private var turned: NSKeyValueObservation?
+  private var coming: [Int: Task<Void, Never>] = [:]
+  /// Those done with: here whole, or never to be.
+  private var done: Set<Int> = []
+  /// Here whole since Quick Look last drew them.
+  private var stale: Set<Int> = []
+  private let folder = URL.temporaryDirectory.appending(path: "album-\(UUID().uuidString)")
+
+  /// A picture's page: its file, and what's said over it in place of the file's name.
+  nonisolated private final class Page: NSObject, QLPreviewItem {
+    private let shown = Mutex<(file: URL?, title: String?)>((nil, "Loading"))
+    var previewItemURL: URL? { shown.withLock { $0.file } }
+    var previewItemTitle: String? { shown.withLock { $0.title } }
+
+    func shows(_ file: URL?, _ title: String?) { shown.withLock { $0 = (file, title) } }
+  }
+
+  private init(_ pictures: [Picture], at: Int) {
+    self.pictures = pictures
+    pages = pictures.map { _ in Page() }
+    super.init()
+    quick.dataSource = self
+    quick.delegate = self
+    quick.currentPreviewItemIndex = at
+  }
+
+  /// Opened on picture `at`, over whatever's on screen: whole from the start when it's here, or comes in
+  /// a moment.
+  static func show(_ pictures: [Picture], at: Int = 0) {
+    guard pictures.indices.contains(at), open?.quick.presentingViewController == nil else { return }
+    open?.ended()
+    let album = Album(pictures, at: at)
+    open = album
+    album.next()
+    Task {
+      try? await Task.sleep(for: .milliseconds(300))
+      album.present()
+    }
+  }
+
+  private func present() {
+    guard Self.open === self, quick.presentingViewController == nil, let top = Self.top else { return }
+    stale = []
+    quick.overrideUserInterfaceStyle = top.traitCollection.userInterfaceStyle
+    turned = quick.observe(\.currentPreviewItemIndex) { [weak self] _, _ in MainActor.assumeIsolated { self?.settle() } }
+    top.present(quick, animated: true) { [weak self] in
+      self?.up = true
+      self?.settle()
+    }
+  }
+
+  /// Put away, when something else is opened under it.
+  static func close() {
+    guard let album = open else { return }
+    album.quick.presentingViewController?.dismiss(animated: true)
+    album.ended()
+  }
+
+  private static var top: UIViewController? {
+    var top = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.rootViewController
+    while let over = top?.presentedViewController, !over.isBeingDismissed { top = over }
+    return top
+  }
+
+  /// Another came on screen, or its file did.
+  private func settle() {
+    let at = quick.currentPreviewItemIndex
+    if !up {
+      if done.contains(at) { present() }
+    } else if stale.remove(at) != nil {
+      again()
+    }
+    next()
+  }
+
+  /// The page on screen drawn again. Quick Look starts it from nothing: as it was stays over it meanwhile.
+  private func again() {
+    let was = quick.view.snapshotView(afterScreenUpdates: false)
+    if let was { quick.view.addSubview(was) }
+    quick.refreshCurrentPreviewItem()
+    UIView.animate(withDuration: 0.2, delay: 0.5) { was?.alpha = 0 } completion: { _ in was?.removeFromSuperview() }
+  }
+
+  /// The one on screen before any other, then those a swipe or two away, one at a time.
+  private func next() {
+    let at = quick.currentPreviewItemIndex
+    guard let i = [at, at + 1, at - 1, at + 2, at - 2].first(where: { pages.indices.contains($0) && !done.contains($0) }), coming[i] == nil else {
+      return
+    }
+    coming[i] = Task {
+      while !Task.isCancelled {
+        do {
+          let file = await Warm.forPreview(try await pictures[i].file())
+          if Task.isCancelled { return }
+          whole(file, i)
+          return settle()
+        } catch let never as Blobs.Failed {
+          pages[i].shows(pages[i].previewItemURL, never.reason)
+          (done, stale) = (done.union([i]), stale.union([i]))
+          return settle()
+        } catch {
+          try? await Blobs.backInReach()
+        }
+      }
+    }
+  }
+
+  private func whole(_ file: URL, _ i: Int) {
+    pages[i].shows(file, nil)
+    (done, stale) = (done.union([i]), stale.union([i]))
+  }
+
+  private func ended() {
+    for task in coming.values { task.cancel() }
+    turned = nil
+    try? FileManager.default.removeItem(at: folder)
+    if Self.open === self { Self.open = nil }
+  }
+
+  func numberOfPreviewItems(in controller: QLPreviewController) -> Int { pages.count }
+
+  func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
+    let page = pages[index]
+    if page.previewItemURL == nil, let drawn = pictures[index].drawn, let file = kept(drawn, index) { page.shows(file, page.previewItemTitle) }
+    return page
+  }
+
+  /// What's drawn of picture `i`, as a file.
+  private func kept(_ drawn: UIImage, _ i: Int) -> URL? {
+    let clear = ![.none, .noneSkipFirst, .noneSkipLast].contains(drawn.cgImage?.alphaInfo ?? .none)
+    let file = folder.appending(path: clear ? "\(i).png" : "\(i).jpg")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    guard let bytes = clear ? drawn.pngData() : drawn.jpegData(compressionQuality: 0.9), (try? bytes.write(to: file)) != nil else { return nil }
+    return file
+  }
+
+  func previewControllerDidDismiss(_ controller: QLPreviewController) { ended() }
+}
