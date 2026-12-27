@@ -14,6 +14,10 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
   private let quick = QLPreviewController()
   /// The one on screen, or to be: Quick Look's own is NSNotFound till it has drawn one.
   private var at: Int
+  /// When Quick Look was asked in. It waits till it has something drawn, on nothing till then.
+  private var asked: Date?
+  /// On screen, or on its way: UIKit drops one asked for as something else comes in, and never says so.
+  private var showing: Bool { quick.presentingViewController != nil || (asked?.timeIntervalSinceNow ?? -.infinity) > -3 }
   /// All the way in.
   private var up = false
   private var turned: NSKeyValueObservation?
@@ -46,7 +50,7 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
   /// Opened on picture `at`, over whatever's on screen: whole from the start when it's here, or comes in
   /// a moment.
   static func show(_ pictures: [Picture], at: Int = 0) {
-    guard pictures.indices.contains(at), open?.quick.presentingViewController == nil else { return }
+    guard pictures.indices.contains(at), open?.showing != true else { return }
     open?.ended()
     let album = Album(pictures, at: at)
     open = album
@@ -58,13 +62,16 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
   }
 
   private func present() {
-    guard Self.open === self, quick.presentingViewController == nil, let top = Self.top else { return }
+    guard Self.open === self, asked == nil, let top = Self.top else { return }
+    asked = Date()
     stale = []
     quick.overrideUserInterfaceStyle = top.traitCollection.userInterfaceStyle
     turned = quick.observe(\.currentPreviewItemIndex) { [weak self] _, _ in MainActor.assumeIsolated { self?.settle() } }
-    top.present(quick, animated: true) { [weak self] in
-      self?.up = true
-      self?.settle()
+    top.present(quick, animated: true) { [weak self, quick] in
+      // Something else was opened under it before it was in.
+      guard let self, Self.open === self else { return quick.dismiss(animated: true) }
+      up = true
+      settle()
     }
   }
 
