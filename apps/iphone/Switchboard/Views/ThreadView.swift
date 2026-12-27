@@ -124,14 +124,8 @@ private struct Transcript: View {
       VStack(alignment: .leading, spacing: 12) {
         ForEach(drawn) { b in
           switch b.kind {
-          case .item(let item):
-            if item.kind == .text {
-              Said(agent: true, ink: ink, text: item.text)
-            } else if (item.kind == .user || item.kind == .steer) && !item.text.isEmpty {
-              Said(agent: false, ink: ink, text: item.text)
-            }
-          case .steps(let tools):
-            StepsView(tools: tools, results: results, apps: brain.appNames) { phone.wholeItems(id, $0) }
+          case .words(let text, let agent): Said(agent: agent, ink: ink, text: text)
+          case .steps(let tools): StepsView(tools: tools, results: results, apps: brain.appNames) { phone.wholeItems(id, $0) }
           }
         }
         if let t {
@@ -212,10 +206,11 @@ private struct Transcript: View {
   }
 }
 
-/// Consecutive tool calls as one block of steps; their results are found by id.
+/// What's drawn of a transcript, a part each: its words, and consecutive tool calls as one block of
+/// steps (their results are found by id). A wake draws nothing, and is none.
 private struct Block: Identifiable {
   enum Kind {
-    case item(Item)
+    case words(String, agent: Bool)
     case steps([Item])
   }
 
@@ -225,15 +220,17 @@ private struct Block: Identifiable {
   static func of(_ items: [Item]) -> [Block] {
     var out: [Block] = []
     for item in items {
-      if item.kind == .tool || item.kind == .result {
+      switch item.kind {
+      case .text: out.append(Block(id: item.seq, kind: .words(item.text, agent: true)))
+      case .user, .steer: if !item.text.isEmpty { out.append(Block(id: item.seq, kind: .words(item.text, agent: false))) }
+      case .wake: break
+      case .tool, .result:
         if case .steps(var tools)? = out.last?.kind {
           if item.kind == .tool { tools.append(item) }
           out[out.count - 1].kind = .steps(tools)
         } else {
           out.append(Block(id: item.seq, kind: .steps(item.kind == .tool ? [item] : [])))
         }
-      } else {
-        out.append(Block(id: item.seq, kind: .item(item)))
       }
     }
     return out
