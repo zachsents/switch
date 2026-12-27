@@ -206,6 +206,9 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     batch = []
   }
 
+  /// The sheet up over the page, if one is.
+  var sheet: String?
+
   private func stalled(_ r: Watchdog.Report) {
     if r.ms < 100 {
       guard short < Self.mostShort else { return }
@@ -228,6 +231,7 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
         }
       }),
     ]
+    if let sheet { data["sheet"] = .string(sheet) }
     // What it was in: a page opening or a scroll, and how far into it.
     if let m = meter {
       data["during"] = .string(m.kind)

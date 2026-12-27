@@ -302,7 +302,7 @@ struct ChatPane: View {
         .navigationTitle("Thread")
         .navigationBarTitleDisplayMode(.inline)
     }
-    .sheet(item: $reading) { ReadingSheet(reading: $0) }
+    .sheet(item: $reading) { ReadingSheet(reading: $0).sheetNamed("reading") }
     .onAppear { if root == nil, discussion == nil, phase == .active, following, !pinned, phone.chatAt[id] == nil { phone.read(id) } }
     .onChange(of: brain.unreadAt(id)) { if root == nil, discussion == nil, phase == .active, following, !pinned, phone.chatAt[id] == nil { phone.read(id) } }
     .onChange(of: following) { _, now in

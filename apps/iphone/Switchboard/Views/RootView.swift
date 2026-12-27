@@ -51,11 +51,13 @@ struct RootView: View {
     })
     .sheet(isPresented: $phone.finding) {
       PaletteView(phone: phone)
+        .sheetNamed("find")
         .presentationDetents([.large])
         .presentationCornerRadius(SIS.radius)
     }
     .sheet(item: Binding(get: { phone.asking.map(AskSheet.Asking.init) }, set: { phone.asking = $0?.id })) { asking in
       AskSheet(phone: phone, id: asking.id)
+        .sheetNamed("ask")
         .presentationDetents([.medium, .large])
         .presentationCornerRadius(SIS.radius)
     }
@@ -67,6 +69,13 @@ struct RootView: View {
         .presentationDetents([.height(220)])
         .presentationCornerRadius(SIS.radius)
     }
+  }
+}
+
+extension View {
+  /// What a sheet is called in a stall that opening or closing it makes (`Perf.sheet`).
+  func sheetNamed(_ name: String) -> some View {
+    onAppear { Perf.shared.sheet = name }.onDisappear { if Perf.shared.sheet == name { Perf.shared.sheet = nil } }
   }
 }
 

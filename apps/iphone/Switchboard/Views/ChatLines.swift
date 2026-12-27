@@ -209,7 +209,7 @@ struct ReadingSheet: View {
   var body: some View {
     NavigationStack {
       ScrollView {
-        Markdown(reading.text)
+        Markdown(reading.text, lazy: true)
           .foregroundStyle(SIS.ink)
           .textSelection(.enabled)
           .padding(SIS.inset)
