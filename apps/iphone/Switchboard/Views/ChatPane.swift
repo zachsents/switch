@@ -74,9 +74,10 @@ struct ChatPane: View {
     let following: Bool
   }
 
-  /// Whether more may come in now. Not while it's kept to its end and away from it: they'd take it back.
-  /// Asked as it's about to, not in the body: a finger's coming and going would have it drawn again.
-  private var wanted: Bool { room < Self.ahead.count - (touched ? 1 : 0) && (!following || atBottom) }
+  /// Whether more may come in now. Not while it's kept to its end and away from it, or a finger's just
+  /// taking it from there: they'd take it back, or move what's in view. Asked as it's about to, not in the
+  /// body: a finger's coming and going would have it drawn again.
+  private var wanted: Bool { room < Self.ahead.count - (touched ? 1 : 0) && (!following || atBottom && !touched) }
 
   /// How long after it's sent a message of the user's can be edited or unsent (the core's `CHANGE_MS`).
   private static let changeMs: Double = 10 * 60_000
@@ -149,20 +150,20 @@ struct ChatPane: View {
     position.scrollTo(edge: .bottom)
   }
 
-  /// To the line find opened, paging older chat in until it's held. One newer than any that's held is on
-  /// its way (a notification's, the app launched by it): at its end till it's in.
+  /// To the line find opened, or a notification, once it's held: older chat's paged in till it is. The
+  /// newest is at its end, as any chat opens.
   private func settle(_ lines: [Brain.ChatLine]) {
     guard root == nil, let at = phone.chatAt[id], at != shown else { return }
-    if at > lines.last(where: { $0.pending == nil })?.line.seq ?? 0 { return toLatest(lines) }
-    follow(false, lines)
-    if let n = lines.firstIndex(where: { $0.line.seq == at && $0.pending == nil }) {
-      oldest = lines[min(start(lines), max(0, n - Self.few))].line.seq
-      shown = at
-      pinned = true
-      position.scrollTo(id: String(at), anchor: Self.match)
-    } else if let oldest = lines.first?.line.seq, oldest > at {
-      phone.olderChat(id)
+    guard let n = lines.firstIndex(where: { $0.line.seq == at && $0.pending == nil }) else {
+      if at < lines.first?.line.seq ?? 0 { phone.olderChat(id) }
+      return
     }
+    shown = at
+    if n == lines.lastIndex(where: { $0.pending == nil }) { return toLatest(lines) }
+    follow(false, lines)
+    oldest = lines[min(start(lines), max(0, n - Self.few))].line.seq
+    pinned = true
+    position.scrollTo(id: String(at), anchor: Self.match)
   }
 
   /// More of what it holds comes in above what it draws.
@@ -284,14 +285,15 @@ struct ChatPane: View {
         if following ? window < Self.first : more && drawn.count < Self.first { return grow(lines, by: Self.few) }
         // Once the push has settled, then a few more each beat while there's room for them.
         if !drawn.isEmpty { try? await Task.sleep(for: .milliseconds(drawn.count <= Self.first ? 420 : 30)) }
+        var again = 1000
         while !Task.isCancelled, room < Self.ahead.count {
           var wait = 30
           if wanted, !more {
-            // All it holds is drawn: the core's older ones, asked for again if they didn't come. Kept at its
-            // end, as most are, only with little above.
+            // All it holds is drawn: the core's older ones, asked for again if it refused, less and less
+            // often. Kept at its end, as most are, only with little above.
             guard root == nil, brain.chatHeld(id)?.more != false, !following || room < Self.ahead.count - 1 else { return }
             phone.olderChat(id)
-            wait = 1000
+            (wait, again) = (again, min(again * 2, 30_000))
           } else if wanted, !scroller.flying, !scroller.pulled {
             // Pulled down past its top, or on its way up there from a tap on the status bar, it isn't kept
             // where it is.
@@ -300,8 +302,8 @@ struct ChatPane: View {
           try? await Task.sleep(for: .milliseconds(wait))
         }
       }
-      // By its ends, not its count: fifty lines are replaced by fifty others after days away.
-      .onChange(of: [lines.first?.id, lines.last?.id]) {
+      // By its ends too: fifty lines are replaced by fifty others after days away.
+      .onChange(of: [lines.first?.id, lines.last?.id, String(lines.count)]) {
         Perf.shared.lines = lines.count
         // Lines that came in after it opened (the chat itself, or a page of older ones), before
         // they're scrolled up to: read only on opening, a chat not in yet had none read ahead, and
@@ -309,8 +311,10 @@ struct ChatPane: View {
         brain.readAhead(lines.map(\.line))
         settle(lines)
       }
-      .onChange(of: phone.chatAt[id]) {
+      .onChange(of: phone.chatAt[id]) { _, at in
         shown = nil
+        // On its way: at its end till it's in.
+        if root == nil, let at, at > lines.last(where: { $0.pending == nil })?.line.seq ?? 0 { toLatest(lines) }
         settle(lines)
       }
       .onAppear {

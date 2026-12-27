@@ -59,15 +59,16 @@ import XCTest
     return try XCTUnwrap(scrolls(window).max { $0.frame.height < $1.frame.height })
   }
 
-  /// Once it's stood still for over half a second: lines come in a few at a time till there's room.
+  /// Once it's stood still for a second: lines come in a few at a time till there's room.
   private func atRest() async throws -> UIScrollView {
     var (stood, was) = (0, [CGFloat]())
-    for _ in 0..<200 where stood < 12 {
+    for _ in 0..<300 where stood < 20 {
       try await Task.sleep(for: .milliseconds(50))
       let chat = try chat()
       let now = [chat.contentSize.height, chat.contentOffset.y]
       (stood, was) = (now == was ? stood + 1 : 0, now)
     }
+    XCTAssertEqual(stood, 20, "never at rest")
     return try chat()
   }
 
@@ -133,7 +134,8 @@ import XCTest
   }
 
   /// Opened on what it last held and given what it missed, whenever that comes, it's at its end with more
-  /// above it than it opened on: it stayed at that, less than a screenful, and no finger moved it.
+  /// above it than it opened on: it stayed at that, less than a screenful, and no finger moved it. And it's
+  /// kept at its end as the next one lands.
   func testTakesInWhatIsAbove() async throws {
     var (stuck, astray): ([Int], [Int]) = ([], [])
     for wait in [0, 50, 100, 200, 300, 400, 500, 700, 1000] {
@@ -142,12 +144,15 @@ import XCTest
       try await Task.sleep(for: .milliseconds(wait))
       hold(1010, lines(106, 50))
       let chat = try await atRest()
-      if chat.contentSize.height <= chat.bounds.height { stuck.append(wait) }
+      if chat.contentSize.height <= chat.bounds.height * 2 { stuck.append(wait) }
       if abs(end(chat) - chat.contentOffset.y) > 2 { astray.append(wait) }
+      hold(1011, lines(106, 51))
+      _ = try await atRest()
+      if abs(end(chat) - chat.contentOffset.y) > 2 { astray.append(-wait) }
       phone.brain.reset()
     }
-    XCTAssertEqual(stuck, [], "less than a screenful, by how many ms after it opened what it missed came")
-    XCTAssertEqual(astray, [], "not at its end")
+    XCTAssertEqual(stuck, [], "less than two screenfuls, by how many ms after it opened what it missed came")
+    XCTAssertEqual(astray, [], "not at its end, or as the next landed (minus)")
   }
 
   /// Scrolled up to the oldest line it draws, it stays there as the lines above that one come in, to the
@@ -190,10 +195,22 @@ import XCTest
     hold(1000, lines(100, 40, long: true), asks: [ask(after: 139)])
     let was = try look(await open(), new: true)
     let chat = try await open(at: 100)
-    XCTAssertGreaterThan(end(chat) - chat.contentOffset.y, 1000, "not at the oldest it holds")
+    XCTAssertLessThan(chat.contentOffset.y - top(chat), 2, "not at the oldest it holds")
     // What's below was never made, and its height's a guess till it is.
     for _ in 0..<10 { try await move(chat, to: end) }
+    _ = try await atRest()
     XCTAssertEqual(moved(was, try look(chat)), 0, "its end isn't as it was")
+  }
+
+  /// Opened at its newest line, or one so near its end that there's no screenful after it, it's at its end.
+  func testOpensAtItsLastLines() async throws {
+    hold(1000, lines(100, 40, long: true))
+    let was = try look(await open(), new: true)
+    for line in [139, 138, 137] {
+      let chat = try await open(at: line)
+      XCTAssertEqual(end(chat), chat.contentOffset.y, accuracy: 2, "short of its end at \(line)")
+      XCTAssertEqual(moved(was, try look(chat, new: true)), 0, "its end isn't as it is at \(line)")
+    }
   }
 
   /// Launched by a message's notification: at its end till the message is in, then there, though as many
@@ -201,23 +218,27 @@ import XCTest
   func testOpensOnAMessageStillOnItsWay() async throws {
     hold(1000, lines(100, 50, long: true))
     let chat = try await open(at: 220)
-    XCTAssertGreaterThan(chat.contentSize.height, chat.bounds.height, "less than a screenful")
-    XCTAssertLessThan(end(chat) - chat.contentOffset.y, 24, "not at its end before the message is in")
+    XCTAssertGreaterThan(chat.contentSize.height, chat.bounds.height * 2, "it took in no more")
+    XCTAssertEqual(end(chat), chat.contentOffset.y, accuracy: 2, "not at its end before the message is in")
     hold(1010, lines(200, 50, long: true))
     _ = try await atRest()
     XCTAssertGreaterThan(end(chat) - chat.contentOffset.y, 1000, "not at the message, thirty lines up")
   }
 
-  /// Sent to its top from the line it was opened at, as a tap on the status bar does, it stays there: it
-  /// went back to the line with the next ones that came in.
-  func testStaysAtItsTopSentThereFromALine() async throws {
-    hold(1000, lines(100, 400, long: true))
-    let chat = try await open(at: 300)
-    let line = chat.contentOffset.y
-    chat.setContentOffset(CGPoint(x: 0, y: top(chat)), animated: true)
-    for n in 0..<300 where n == 0 || chat.isScrollAnimating { try await Task.sleep(for: .milliseconds(16)) }
-    XCTAssertLessThan(chat.contentOffset.y, line - 1000, "it never got there")
-    let off = try await moves(chat, from: look(chat, new: true))
-    XCTAssertEqual(off, [0], "moved as lines came in above")
+  /// Sent to its top from its end, or from the line it was opened at, as a tap on the status bar does, it
+  /// stays there: it went back to where it was with the next ones that came in.
+  func testStaysAtItsTopSentThere() async throws {
+    for line in [nil, 300] {
+      hold(1000, lines(100, 400, long: true))
+      let chat = try await open(at: line)
+      let (was, from) = (try look(chat, new: true), chat.contentOffset.y)
+      chat.setContentOffset(CGPoint(x: 0, y: top(chat)), animated: true)
+      for n in 0..<300 where n == 0 || chat.isScrollAnimating { try await Task.sleep(for: .milliseconds(16)) }
+      XCTAssertLessThan(chat.contentOffset.y, from - 1000, "it never got there")
+      let off = try await moves(chat, from: look(chat, new: true))
+      XCTAssertEqual(off, [0], "moved as lines came in above")
+      XCTAssertNil(moved(was, try look(chat)), "back where it was sent from")
+      phone.brain.reset()
+    }
   }
 }
