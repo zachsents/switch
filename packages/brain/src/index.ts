@@ -110,6 +110,8 @@ export {
   messagesConfig,
   Quote,
   AskRef,
+  refsOf,
+  repliesTo,
   ReplyRef,
   repliesOf,
   saidSql,

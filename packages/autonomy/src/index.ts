@@ -68,6 +68,7 @@ export {
   shownText,
 } from "./items.ts"
 export { DraftCopies } from "./draft-copies.ts"
+export { repliedOn, theirTaps } from "./replied.ts"
 export { ItemWidgets } from "./item-widgets.ts"
 export { changesLine } from "./draft-words.ts"
 export type { Edit } from "./draft-words.ts"

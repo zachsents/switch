@@ -72,6 +72,8 @@ export interface DelegationHandlers {
     parent: ThreadId,
     task: ThreadId,
     text: string,
+    /** Why the check that refused it is wrong this time (brain's bypass.ts). */
+    bypass: string | null,
   ) => Effect.Effect<TaskInfo, string>
   /** The calling task's stage, on its row. */
   readonly stage: (thread: ThreadId, stage: string) => Effect.Effect<{ stage: string }, string>
@@ -153,7 +155,7 @@ const TOOLS = [
       "Tell a task something, any task: it hears it between tool calls while running, or as a follow-up once done.",
     inputSchema: {
       type: "object",
-      properties: { taskId: taskRef, text: str },
+      properties: { taskId: taskRef, text: str, bypass: str },
       required: ["taskId", "text"],
     },
   },
@@ -318,7 +320,9 @@ export const delegation = Effect.fnUntraced(function* serving(handlers: Delegati
     }
     if (name === "task_steer") {
       const said = text(a.text)
-      return said === null ? Effect.fail("text is required") : handlers.steer(thread, task, said)
+      return said === null
+        ? Effect.fail("text is required")
+        : handlers.steer(thread, task, said, text(a.bypass))
     }
     return Effect.fail(`No tool ${name}`)
   }

@@ -2798,7 +2798,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       return info(yield* known(task))
     })
 
-  const steerTask = (parent: ThreadId, task: ThreadId, text: string) =>
+  const steerTask = (parent: ThreadId, task: ThreadId, text: string, bypass: string | null) =>
     Effect.gen(function* steering() {
       const target = yield* known(task)
       const actor = yield* read(parent)
@@ -2809,6 +2809,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           steering: true,
           title: target.title,
           text: `Steer ${task} (${target.title}, ${target.status}): ${text}`,
+          ...(bypass !== null && { bypass }),
         })
         if (refusal !== null) {
           return yield* Effect.fail(refusal)

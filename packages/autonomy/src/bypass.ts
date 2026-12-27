@@ -13,28 +13,11 @@ import { Models } from "@switch/models"
 import { Context, Effect, Option } from "effect"
 
 import { field, jsonOf } from "./json.ts"
+import { ago, flat, repliedOn, theirTaps, when } from "./replied.ts"
 
-export const when = (ms: number) =>
-  Temporal.Instant.fromEpochMilliseconds(ms)
-    .toZonedDateTimeISO(Temporal.Now.timeZoneId())
-    .toLocaleString("en-US", {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    })
-
-export const ago = (ms: number) => {
-  const m = Math.max(0, Math.round(ms / 60_000))
-  if (m < 60) {
-    return `${m}m ago`
-  }
-  return m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`
-}
-
-export const flat = (text: string, max: number) =>
-  text.replaceAll(/\s+/gu, " ").trim().slice(0, max)
+const DAY = 24 * 3600 * 1000
+/** How much of what a card asked goes beside their words on it. */
+const ASKED = 600
 
 /** Whether the user's words reached this turn: their message began it or a steer of theirs joined. */
 export const theirsIn = (db: Database, turn: string) =>
@@ -63,23 +46,30 @@ export const sensedIn = (db: Database, turn: string) =>
     .get(turn) !== null
 
 /**
- * The user's own latest words in `space`, newest last, each with when they said it; and, from a
- * turn none of their words began, that it started itself.
+ * The user's own latest words in `space`, newest last, each with when they said it and what it
+ * replied to; what they tapped yes or no on there in the last day; and, from a turn none of their
+ * words began, that it started itself.
  */
 export const theirWords = (db: Database, space: string, now: number, turn?: string) => {
   const rows = db
-    .query<{ text: string; time: number }, [string, number]>(
+    .query<{ seq: number; text: string; time: number }, [string, number]>(
       `SELECT * FROM (SELECT ${saidSql("messages")} AS text, time, seq FROM messages WHERE space = ? AND source NOT IN ('agent', 'peer')
          AND time <= ?) WHERE text != '' ORDER BY seq DESC LIMIT 3`,
     )
     .all(space, now)
     .toReversed()
-  const lines = rows.map((m) => `- ${when(m.time)} (${ago(now - m.time)}): ${flat(m.text, 600)}`)
+  const lines = rows.map(
+    (m) =>
+      `- ${when(m.time)} (${ago(now - m.time)})${repliedOn(db, m.seq, ASKED)}: ${flat(m.text, 600)}`,
+  )
+  const taps = theirTaps(db, { since: now - DAY, now, space, limit: 5 })
+  const tapped =
+    taps.length === 0 ? "" : `\nWhat they tapped yes or no on here:\n${taps.join("\n")}`
   const started =
     turn !== undefined && theirsIn(db, turn) === 0
       ? "\nThe turn this comes from started itself: no words of theirs began it."
       : ""
-  return `It's now ${when(now)}. The user's own latest words here, newest last:\n${lines.join("\n") || "none"}${started}`
+  return `It's now ${when(now)}. The user's own latest words here, newest last:\n${lines.join("\n") || "none"}${tapped}${started}`
 }
 
 /** Words in capitals, one to three in a row: the names a reason may give. */

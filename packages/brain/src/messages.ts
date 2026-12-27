@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 
 import { Attachment } from "./attachment.ts"
 import {
@@ -74,6 +74,35 @@ export const AskRef = Schema.Struct({
 })
 export const ReplyRef = Schema.Union([Quote, MessageRef, AskRef])
 export type ReplyRef = typeof ReplyRef.Type
+
+/**
+ * What a message replies to, the card it was written on among them: a reply typed on a card names
+ * it in the message's `item` alone, with no ref.
+ */
+export const refsOf = (
+  refs: readonly ReplyRef[],
+  item: string | null | undefined,
+): readonly ReplyRef[] =>
+  item === null || item === undefined || refs.some((r) => r.kind === "ask" && r.id === item)
+    ? refs
+    : [...refs, { kind: "ask", id: ItemId.make(item) }]
+
+const decodeRefs = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(ReplyRef)))
+
+/** What message `seq` replies to (`refsOf`), from the record. */
+export const repliesTo = (db: Database, seq: number) => {
+  const row = db
+    .query<{ item: string | null; refs: string | null }, [number]>(
+      "SELECT m.item, r.refs FROM messages m LEFT JOIN message_replies r ON r.seq = m.seq WHERE m.seq = ?",
+    )
+    .get(seq)
+  return row === null
+    ? []
+    : refsOf(
+        Option.getOrElse(decodeRefs(row.refs ?? "[]"), () => []),
+        row.item,
+      )
+}
 
 /**
  * A message's words as the agent reads them: the user's reply to each of what it replies to, then
