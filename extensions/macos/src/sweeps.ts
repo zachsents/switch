@@ -13,8 +13,8 @@ import path from "node:path"
 
 import { free, GB, inTurn, run, sizes, trimCaches } from "./disk.ts"
 import type { Trimmed } from "./disk.ts"
-import { going, unfinished } from "./works.ts"
-import type { Going, Unfinished } from "./works.ts"
+import { going, resumable } from "./works.ts"
+import type { Going, Resumable } from "./works.ts"
 
 const MINUTE = 60_000
 /** Free space make_room stops at by default. */
@@ -698,24 +698,39 @@ const opened = async (file: string) => {
 
 /** What a compression runs under, so it yields the processor and the disk to everything else. */
 export const GENTLY = ["/usr/sbin/taskpolicy", "-d", "throttle", "nice", "-n", "19"]
-/** How many files' sessions the brain is asked about at a time. */
-const ASKED = 200
+/** What a compressed session file ends in: `.zst`, or `.gz` from a Mac without zstd. */
+const PACKED = ["zst", "gz"] as const
+/** `find`'s terms for the compressed session files. */
+export const PACKED_FILES = ["(", "-name", "*.zst", "-o", "-name", "*.gz", ")"]
+
+/**
+ * How a session file is compressed. Each picture in one is written about three times, megabytes
+ * apart, past what gzip looks back over (32 KB): it leaves half of a file where zstd, looking back
+ * 128 MB (the most `zstd -d` takes unasked), leaves under a quarter. gzip where there's no zstd.
+ */
+export const packer = (
+  zstd = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd"].find((p) => existsSync(p)) ?? "",
+) =>
+  zstd === ""
+    ? { ends: "gz", pack: ["gzip", "-6", "-n", "-k", "-f"], unpack: "gzip" }
+    : { ends: "zst", pack: [zstd, "-q", "-T1", "-9", "--long=27", "-k", "-f"], unpack: zstd }
 
 /**
  * Old Claude sessions' files, compressed in place: subagent and tool-result files once untouched for
  * `ageDays`, a session's own transcript once untouched for `sessionAgeDays`. None of a session that's
- * open (its id on a command line, or the file held open) or whose task still goes on (works.ts); none
- * at all when that can't be told. A session whose transcript is gone resumes all the same: Switch
- * writes it again from the thread's history (claudeAdapter), and the .gz keeps every line. An
- * original goes only once its .gz has read back the same, byte for byte. Biggest first, one at a
- * time; returns what it freed, across at most `budgetMs`.
+ * open (its id on a command line, or the file held open) or that a task still going on would resume
+ * (works.ts); none at all when that can't be told. A session whose transcript is gone resumes all
+ * the same: Switch writes it again from the thread's history (claudeAdapter), and the compressed
+ * file keeps every line. An original goes only once that has read back the same, byte for byte.
+ * Biggest first, one at a time; returns what it freed, across at most `budgetMs`.
  */
 export const compressTranscripts = async (
   root = path.join(STATE, "accounts/claude"),
   ageDays = TRANSCRIPT_AGE_DAYS,
   budgetMs = 10 * MINUTE,
   sessionAgeDays = SESSION_AGE_DAYS,
-  held: Unfinished = unfinished,
+  held: Resumable = resumable,
+  how = packer(),
 ) => {
   if (!existsSync(root)) {
     return 0
@@ -724,7 +739,7 @@ export const compressTranscripts = async (
   const old = async (days: number, ...match: string[]) => {
     const age = `+${Math.round(days * 24 * 60)}`
     const found = await run(
-      ["find", root, "-type", "f", ...match, "!", "-name", "*.gz", "-mmin", age, "-size", "+64k"],
+      ["find", root, "-type", "f", ...match, "!", ...PACKED_FILES, "-mmin", age, "-size", "+64k"],
       300_000,
     )
     return found.out.split("\n").filter((f) => f !== "")
@@ -741,51 +756,51 @@ export const compressTranscripts = async (
   )
   const transcripts = await old(sessionAgeDays, "-path", "*/projects/*", "-name", "*.jsonl")
   const sessions = transcripts.filter(
-    (f) => path.basename(path.dirname(path.dirname(f))) === "projects" && !existsSync(`${f}.gz`),
+    (f) =>
+      path.basename(path.dirname(path.dirname(f))) === "projects" &&
+      !PACKED.some((ends) => existsSync(`${f}.${ends}`)),
   )
   // The session a file is of: the first id in its path past the login's folder.
   const files = sized([...sides, ...sessions])
     .toSorted((a, b) => b.size - a.size)
     .map((x) => ({ ...x, id: path.relative(root, x.f).match(SESSION_ID)?.[0]?.toLowerCase() }))
   const until = Date.now() + budgetMs
+  const kept = files.length === 0 ? null : await held()
+  if (kept === null) {
+    return 0
+  }
   let freed = 0
-  for (let at = 0; at < files.length && Date.now() < until; at += ASKED) {
-    const some = files.slice(at, at + ASKED)
-    const kept = await held([...new Set(some.flatMap((x) => x.id ?? []))])
-    if (kept === null) {
+  for (const { f, size, id } of files) {
+    if (Date.now() > until) {
       break
     }
-    for (const { f, size, id } of some) {
-      if (Date.now() > until) {
-        break
-      }
-      if (id !== undefined && (kept.has(id) || (await sessionsRun()).has(id))) {
-        continue
-      }
-      const was = existsSync(f) ? statSync(f).mtimeMs : null
-      const done = await run([...GENTLY, "gzip", "-6", "-n", "-k", "-f", f], 10 * MINUTE)
-      const same =
-        done.code === 0 &&
-        (
-          await run(
-            [...GENTLY, "sh", "-c", 'gzip -dc "$1.gz" | cmp -s - "$1"', "sh", f],
-            10 * MINUTE,
-          )
-        ).code === 0
-      // Written to, opened or resumed while it compressed: left as it is, for a later pass.
-      const still =
-        same &&
-        existsSync(f) &&
-        statSync(f).size === size &&
-        statSync(f).mtimeMs === was &&
-        !(await opened(f)) &&
-        (id === undefined || !(await sessionsRun().catch(() => new Set([id]))).has(id))
-      if (still) {
-        rmSync(f, { force: true })
-        freed += Math.max(0, size - statSync(`${f}.gz`).size)
-      } else {
-        rmSync(`${f}.gz`, { force: true })
-      }
+    if (id !== undefined && (kept.has(id) || (await sessionsRun()).has(id))) {
+      continue
+    }
+    const packed = `${f}.${how.ends}`
+    const was = existsSync(f) ? statSync(f).mtimeMs : null
+    const done = await run([...GENTLY, ...how.pack, f], 10 * MINUTE)
+    const same =
+      done.code === 0 &&
+      (
+        await run(
+          [...GENTLY, "sh", "-c", '"$1" -dc "$2" | cmp -s - "$3"', "sh", how.unpack, packed, f],
+          10 * MINUTE,
+        )
+      ).code === 0
+    // Written to, opened or resumed while it compressed: left as it is, for a later pass.
+    const still =
+      same &&
+      existsSync(f) &&
+      statSync(f).size === size &&
+      statSync(f).mtimeMs === was &&
+      !(await opened(f)) &&
+      (id === undefined || !(await sessionsRun().catch(() => new Set([id]))).has(id))
+    if (still) {
+      rmSync(f, { force: true })
+      freed += Math.max(0, size - statSync(packed).size)
+    } else {
+      rmSync(packed, { force: true })
     }
   }
   return freed
@@ -795,7 +810,7 @@ export const compressTranscripts = async (
 export const COMPRESSED_KEEP_DAYS = 14
 
 /**
- * Old compressed Claude session files, deleted: a `.gz` that `compressTranscripts` left, untouched
+ * Old compressed Claude session files, deleted: one that `compressTranscripts` left, untouched
  * for `days`. Nothing reads one again: a session whose transcript is gone starts from a file Switch
  * writes from the thread's history (claudeAdapter), and the brain keeps every turn. A session a
  * process runs (its id on a command line) or a file a process holds open is left. Returns what it freed.
@@ -810,7 +825,7 @@ export const dropCompressedTranscripts = async (
   // Real paths, as lsof names what's open (a temp folder is /private/var's).
   const real = realpathSync(root)
   const found = await run(
-    ["find", real, "-type", "f", "-path", "*/projects/*", "-name", "*.gz", "-mtime", `+${days}`],
+    ["find", real, "-type", "f", "-path", "*/projects/*", ...PACKED_FILES, "-mtime", `+${days}`],
     300_000,
   )
   const files = found.out.split("\n").filter((f) => f !== "")
