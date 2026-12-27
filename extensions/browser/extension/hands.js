@@ -592,6 +592,13 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId }, method, params) => {
   // What a frame's own session reports isn't the page's.
   if (sessionId) return
   if (method === "Inspector.targetCrashed") crashed.add(tabId)
+  // A page opening a tab says so just before the tab is there: a script or a plain link the first way,
+  // a middle or ⌘ click the second.
+  if (
+    method === "Page.windowOpen" ||
+    (method === "Page.frameRequestedNavigation" && params.disposition === "newTab")
+  )
+    opening.push({ tabId, url: params.url, at: Date.now() })
   if (
     method === "Page.javascriptDialogOpening" &&
     params.type === "beforeunload" &&
@@ -627,14 +634,34 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   currentActive.set(windowId, tabId)
 })
 
+/** The tabs pages driven here said they're opening, until each is there. */
+const opening = []
+/** How long a tab may take to come after its page said so; one held back as a popup never does. */
+const OPENING_MS = 3000
+
+/**
+ * The tab whose page opened this one. Chrome names the tab in front as the opener, whichever page
+ * opened it, and an agent's is behind: what the page itself said goes first. The one Chrome names
+ * counts only when nothing here hears its page, or it would have said so.
+ */
+function openerOf(tab) {
+  const now = Date.now()
+  while (opening.length > 0 && now - opening[0].at > OPENING_MS) opening.shift()
+  const to = tab.pendingUrl || tab.url
+  const said = browserPage(tab) ? -1 : opening.findIndex((o) => !to || !o.url || o.url === to)
+  if (said !== -1) return opening.splice(said, 1)[0].tabId
+  return attached.has(tab.openerTabId) && !browserPage(tab) ? null : tab.openerTabId
+}
+
 // A link that opens a new tab from a session's tab hands the session to the new tab. The earlier tab is remembered
 // so release cleans it up too. A popup that came to the front is sent back, and the person gets their own tab again.
 chrome.tabs.onCreated.addListener((tab) => quietly(handOff(tab)))
 
 async function handOff(tab) {
   if (tab.openerTabId == null) return
+  const opener = openerOf(tab)
   const sessions = await getSessions()
-  const session = Object.keys(sessions).find((name) => sessions[name].tabId === tab.openerTabId)
+  const session = Object.keys(sessions).find((name) => sessions[name].tabId === opener)
   if (session == null) return
   const meta = sessions[session]
   // A new tab the person opened while a session's tab was in front (⌘T names it the opener, and
@@ -651,7 +678,8 @@ async function handOff(tab) {
     ...(meta.adopted && { handBack: meta.tabId }),
   })
   if (tab.active && !meta.adopted) {
-    const back = previousActive.get(tab.windowId)
+    // The one Chrome names was in front as this one opened.
+    const back = tab.openerTabId === opener ? previousActive.get(tab.windowId) : tab.openerTabId
     if (back != null && back !== tab.id) quietly(chrome.tabs.update(back, { active: true }))
   }
   if (!meta.adopted) quietly(groupTab(tab.id, meta.group ?? GROUP))

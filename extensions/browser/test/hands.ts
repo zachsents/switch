@@ -49,6 +49,7 @@ export const fakeHands = () => {
   const attached = new Set<number>()
   const detaching: ((target: { tabId: number }, reason: string) => void)[] = []
   const replacing: ((added: number, removed: number) => void)[] = []
+  const hearing: ((source: { tabId: number }, method: string, params: Json) => void)[] = []
   const creating: ((tab: FakeTab & { openerTabId: number }) => void)[] = []
   /** A tab closing takes the debugger with it, which Chrome says. */
   const close = (id: number) => {
@@ -122,7 +123,11 @@ export const fakeHands = () => {
         }
         return await Promise.resolve(answerOf(method, tabOf(tabId)))
       },
-      onEvent: event(),
+      onEvent: {
+        addListener: (listener: (typeof hearing)[number]) => {
+          hearing.push(listener)
+        },
+      },
       onDetach: {
         addListener: (listener: (typeof detaching)[number]) => {
           detaching.push(listener)
@@ -201,16 +206,25 @@ export const fakeHands = () => {
     },
     /** The user opens a tab at the Mac's screen, there with the size `width`. */
     openByHand: (url: string, width?: number) => create(url, false, width).id,
-    /** A page opens a new tab, as its link to one does. */
-    openFrom: async (openerTabId: number, url: string) => {
-      const tab = create(url, false)
+    /**
+     * A page opens a new tab in front, as its link to one does: the page says so, then the tab is
+     * there, naming as its opener the tab that was in front, whichever page opened it.
+     */
+    openFrom: async (from: number, url: string) => {
+      const front = [...tabs.values()].find((t) => t.active)?.id ?? from
+      for (const listener of attached.has(from) ? hearing : []) {
+        listener({ tabId: from }, "Page.windowOpen", { url })
+      }
+      const tab = create(url, true)
       for (const listener of creating) {
-        listener({ ...tab, openerTabId })
+        listener({ ...tab, url: "", openerTabId: front })
       }
       // Its session has followed it by the next turn.
       await Bun.sleep(0)
       return tab.id
     },
+    /** The user goes to a tab. */
+    show: activate,
     /** Chrome drops a background tab to save memory: another is in its place, with no size. */
     discard: async (id: number) => {
       const { url } = tabOf(id)
