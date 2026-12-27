@@ -86,6 +86,11 @@ private struct Transcript: View {
   let ink: Color
   @State private var scroller = Scroller<Int>()
 
+  /// Whether the core's to be asked for more of it: little's left above what's in view, or there's none of it to show.
+  private func wants(_ all: [Block]) -> Bool {
+    phone.brain.thread(id)?.more != false && (all.isEmpty ? phone.brain.ready : scroller.nearTop)
+  }
+
   var body: some View {
     let brain = phone.brain
     let t = brain.thread(id)
@@ -99,9 +104,9 @@ private struct Transcript: View {
     }
     .scrollDismissesKeyboard(.interactively)
     // Older ones, before they're scrolled up to; refused, asked for again, less and less often.
-    .task(id: scroller.nearTop ? all.first?.id ?? 0 : nil) {
+    .task(id: wants(all) ? all.first?.id ?? 0 : nil) {
       var wait = 1
-      while !Task.isCancelled, scroller.nearTop, brain.thread(id)?.more != false {
+      while !Task.isCancelled, wants(Block.of(brain.thread(id)?.items ?? [])) {
         phone.olderItems(id)
         try? await Task.sleep(for: .seconds(wait))
         wait = min(wait * 2, 30)
