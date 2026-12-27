@@ -19,13 +19,17 @@ struct Markdown: View {
   /// A paragraph's own long-press menu, given its words as they show: set on the agent's bubble
   /// when it has more than one, so a tapback (a yes, a no) can answer one paragraph alone.
   let paragraph: ((String) -> AnyView)?
+  /// On a scrolling page of its own, only the blocks in view are made: a long reply's, all laid out
+  /// as its sheet slid in and again as it left, held the phone 200 and 100 ms.
+  let lazy: Bool
   @Environment(\.markdownPage) private var page
 
-  init(_ text: String, fill: Bool = true, marks: [WordMark] = [], paragraph: ((String) -> AnyView)? = nil) {
+  init(_ text: String, fill: Bool = true, marks: [WordMark] = [], lazy: Bool = false, paragraph: ((String) -> AnyView)? = nil) {
     self.text = text
     self.fill = fill
     self.marks = marks
     self.paragraph = paragraph
+    self.lazy = lazy
   }
 
   var body: some View { Perf.timed("Markdown") { timedBody } }
@@ -33,17 +37,19 @@ struct Markdown: View {
   @ViewBuilder private var timedBody: some View {
     let parsed = Markdown.parsed(text)
     let blocks = parsed.blocks
+    // The paragraph menu, when it has more than one paragraph of words to choose from.
+    let menu = parsed.attributed.compactMap { $0 }.count > 1 ? paragraph : nil
     let texts = WordMark.texts(page ? parsed.attributed.map { $0.map(Self.grounded) } : parsed.attributed, marks, formulas: parsed.formulas)
     Group {
       if blocks.count == 1, !blocks[0].quoted, case .text = blocks[0].kind, let only = texts[0] {
         only
       } else {
         // A list's items each a row of their own, so a wrapped line hangs under its words, not its bullet.
-        VStack(alignment: .leading, spacing: 0) {
+        BlockStack(lazy: lazy) {
           ForEach(Array(blocks.enumerated()), id: \.offset) { n, block in
             Group {
               switch block.kind {
-              case .text: texts[n].modifier(ParagraphMenu(words: words(n), menu: menu))
+              case .text: texts[n].modifier(ParagraphMenu(words: menu == nil ? "" : Self.words(parsed, n), menu: menu))
               case .item(let depth, let item):
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                   if page, let task = Self.task(item) {
@@ -55,7 +61,7 @@ struct Markdown: View {
                   }
                 }
                 .padding(.leading, CGFloat(depth) * 14)
-                .modifier(ParagraphMenu(words: words(n), menu: menu))
+                .modifier(ParagraphMenu(words: menu == nil ? "" : Self.words(parsed, n), menu: menu))
               case .code(let words):
                 Text(words).font(SIS.data(12)).frame(maxWidth: .infinity, alignment: .leading)
                   .padding(page ? 10 : 0)
@@ -104,16 +110,9 @@ struct Markdown: View {
     }
   }
 
-  /// The paragraph menu, when it has more than one paragraph of words to choose from.
-  private var menu: ((String) -> AnyView)? {
-    guard let paragraph else { return nil }
-    let parsed = Markdown.parsed(text)
-    return parsed.attributed.compactMap { $0 }.count > 1 ? paragraph : nil
-  }
-
-  /// Block `n`'s words as they show, without their styling: what a tapback on it is on.
-  private func words(_ n: Int) -> String {
-    let parsed = Markdown.parsed(text)
+  /// Block `n`'s words as they show, without their styling: what a tapback on it is on. From what
+  /// the body already has: looking the text up again hashes all of it, once a paragraph.
+  private static func words(_ parsed: Parsed, _ n: Int) -> String {
     guard n < parsed.attributed.count, let a = parsed.attributed[n] else { return "" }
     return String(a.characters).trimmingCharacters(in: .whitespacesAndNewlines)
   }
@@ -264,6 +263,20 @@ struct ReplyImage: View {
     // A folder per link: djb2 of it, steady across launches.
     let key = String(url.absoluteString.utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }, radix: 16)
     return try await Blobs.file(url, folder: key, name: name(url, alt: alt))
+  }
+}
+
+/// Blocks one under another: all of them, or on a page of its own only those in view.
+private struct BlockStack<Rows: View>: View {
+  let lazy: Bool
+  @ViewBuilder let rows: Rows
+
+  var body: some View {
+    if lazy {
+      LazyVStack(alignment: .leading, spacing: 0) { rows }
+    } else {
+      VStack(alignment: .leading, spacing: 0) { rows }
+    }
   }
 }
 

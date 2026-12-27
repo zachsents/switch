@@ -232,7 +232,7 @@ struct Box: View {
     .background(SIS.paper)
     // A box leaving the screen keeps what was said, and lets the microphone go.
     .onDisappear { writing.finish() }
-    .sheet(isPresented: $attaching) { AttachSheet(tray: tray) }
+    .sheet(isPresented: $attaching) { AttachSheet(tray: tray).sheetNamed("attach") }
     .onAppear {
       writing.changed = keep
       restore()

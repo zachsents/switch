@@ -3,8 +3,8 @@ import XCTest
 
 @testable import Switchboard
 
-/// A chat opens on a few of its latest lines, and takes in the ones above them before they're scrolled up
-/// to: what's in view stays where it is as they come.
+/// Where a chat stands as lines come in above and below what's in view, as it's opened, sent about and left
+/// alone, by what's on its screen in every frame; and a task's page, which is drawn by the same column.
 @MainActor final class ChatTests: XCTestCase {
   private let phone = Phone.shared
   private var window: UIWindow!
@@ -23,11 +23,11 @@ import XCTest
 
   /// `count` lines, the user's and the agent's, a minute apart from `first` on: a word or two each, or of
   /// all lengths.
-  private func lines(_ first: Int, _ count: Int, long: Bool = false) -> [JSON] {
+  private func lines(_ first: Int, _ count: Int, long: Bool = false, more: String = "") -> [JSON] {
     (first..<first + count).map { n in
       [
         "seq": .number(Double(n)), "time": .number(time(n)), "who": .string(n % 2 == 0 ? "user" : "agent"),
-        "text": .string("Lemon \(n)" + String(repeating: " and garden", count: long ? n * 7 % 31 : 0)), "home": .string(HOME),
+        "text": .string("Lemon \(n)" + String(repeating: " and garden", count: long ? n * 7 % 31 : 0) + more), "home": .string(HOME),
       ]
     }
   }
@@ -52,46 +52,49 @@ import XCTest
       ]))
   }
 
-  private func show() { window.rootViewController = UIHostingController(rootView: ChatPane(phone: phone, id: HOME)) }
-
-  private func chat() throws -> UIScrollView {
+  /// The page, once there is one.
+  private var page: UIScrollView? {
     func scrolls(_ view: UIView) -> [UIScrollView] { (view as? UIScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
-    return try XCTUnwrap(scrolls(window).max { $0.frame.height < $1.frame.height })
+    return scrolls(window).max { $0.frame.height < $1.frame.height }
   }
 
-  /// Once it's stood still for a second: lines come in a few at a time till there's room.
-  private func atRest() async throws -> UIScrollView {
+  /// Once it's stood still for a second: lines are made a few at a time.
+  @discardableResult private func atRest() async throws -> UIScrollView {
     var (stood, was) = (0, [CGFloat]())
     for _ in 0..<300 where stood < 20 {
       try await Task.sleep(for: .milliseconds(50))
-      let chat = try chat()
-      let now = [chat.contentSize.height, chat.contentOffset.y]
-      (stood, was) = (now == was ? stood + 1 : 0, now)
+      let now = page.map { [$0.contentSize.height, $0.contentOffset.y] } ?? []
+      (stood, was) = (!now.isEmpty && now == was ? stood + 1 : 0, now)
     }
     XCTAssertEqual(stood, 20, "never at rest")
-    return try chat()
+    return try XCTUnwrap(page)
   }
 
   /// Opened at its end, or at a line as find opens it.
   private func open(at line: Int? = nil) async throws -> UIScrollView {
     phone.chatAt[HOME] = line
-    show()
+    window.rootViewController = UIHostingController(rootView: ChatPane(phone: phone, id: HOME))
     return try await atRest()
   }
 
-  /// Moved, and no longer held at the line it was opened at.
-  private func move(_ chat: UIScrollView, to y: (UIScrollView) -> CGFloat) async throws {
-    phone.chatAt[HOME] = nil
-    try await Task.sleep(for: .milliseconds(100))
-    chat.contentOffset.y = y(chat)
+  /// Sent there by UIKit's own hand, as a tap on the status bar sends it to its top.
+  private func fly(_ page: UIScrollView, to y: CGFloat, _ onItsWay: (() -> Void)? = nil) async throws {
+    page.setContentOffset(CGPoint(x: 0, y: min(y, end(page))), animated: true)
+    if let onItsWay {
+      try await Task.sleep(for: .milliseconds(100))
+      XCTAssert(page.isScrollAnimating, "there already")
+      onItsWay()
+    }
+    for n in 0..<300 where n < 3 || page.isScrollAnimating { try await Task.sleep(for: .milliseconds(16)) }
+    try await atRest()
   }
 
-  private func top(_ chat: UIScrollView) -> CGFloat { -chat.adjustedContentInset.top }
-  private func end(_ chat: UIScrollView) -> CGFloat { chat.contentSize.height - chat.bounds.height + chat.adjustedContentInset.bottom }
+  private func top(_ page: UIScrollView) -> CGFloat { -page.adjustedContentInset.top }
+  private func end(_ page: UIScrollView) -> CGFloat { page.contentSize.height - page.bounds.height + page.adjustedContentInset.bottom }
 
   /// What's on its screen, but for its scroll bar and the shade at its top: a number for each row of pixels.
-  private func look(_ chat: UIScrollView, new: Bool = false) throws -> [Int] {
-    var at = chat.convert(chat.bounds, to: window)
+  private func look(_ page: UIScrollView, new: Bool = false) throws -> [Int] {
+    var at = page.convert(page.bounds, to: window)
     at = CGRect(x: at.minX, y: at.minY + 100, width: at.width - 40, height: at.height - 100)
     let format = UIGraphicsImageRendererFormat()
     format.scale = 1
@@ -102,14 +105,22 @@ import XCTest
     }
     let drawn = try XCTUnwrap(image.cgImage)
     let pixels = [UInt8](try XCTUnwrap(drawn.dataProvider?.data as Data?))
-    let rows = (0..<drawn.height).map { y in
+    return (0..<drawn.height).map { y in
       stride(from: 0, to: drawn.width, by: 5).reduce(0) { sum, x in
         let at = y * drawn.bytesPerRow + x * 4
         return sum + Int(pixels[at]) + Int(pixels[at + 1]) + Int(pixels[at + 2])
       }
     }
-    if new { XCTAssertGreaterThan(Set(rows).count, 50, "nothing's drawn") }
-    return rows
+  }
+
+  /// The tallest stretch of it with nothing there.
+  private func bare(_ rows: [Int]) -> Int {
+    var (most, now) = (0, 1)
+    for (a, b) in zip(rows, rows.dropFirst()) {
+      now = a == b ? now + 1 : 1
+      most = max(most, now)
+    }
+    return most
   }
 
   /// How many points down (or up) from `a` what's in `b` is; nil when it's none of it there.
@@ -123,93 +134,100 @@ import XCTest
     return apart(0) <= near ? 0 : (-300...300).first { apart($0) <= near }
   }
 
-  /// Where what was in view stands in each frame of two seconds, from where it was.
-  private func moves(_ chat: UIScrollView, from was: [Int]) async throws -> Set<Int?> {
+  /// Where what was in view stands in each frame of a second and a half after a change, from where it was.
+  private func moves(_ page: UIScrollView, _ change: () -> Void) async throws -> Set<Int?> {
+    let was = try look(page, new: true)
+    XCTAssertGreaterThan(Set(was).count, 50, "nothing's drawn")
+    change()
     var off: Set<Int?> = []
-    for _ in 0..<120 {
+    for _ in 0..<90 {
       try await Task.sleep(for: .milliseconds(16))
-      off.insert(moved(was, try look(chat)))
+      off.insert(moved(was, try look(page)))
     }
     return off
   }
 
-  /// Opened on what it last held and given what it missed, whenever that comes, it's at its end with more
-  /// above it than it opened on: it stayed at that, less than a screenful, and no finger moved it. And it's
-  /// kept at its end as the next one lands.
-  func testTakesInWhatIsAbove() async throws {
-    var (stuck, astray): ([Int], [Int]) = ([], [])
-    for wait in [0, 50, 100, 200, 300, 400, 500, 700, 1000] {
-      hold(1000, lines(100, 50))
-      show()
-      try await Task.sleep(for: .milliseconds(wait))
-      hold(1010, lines(106, 50))
-      let chat = try await atRest()
-      if chat.contentSize.height <= chat.bounds.height * 2 { stuck.append(wait) }
-      if abs(end(chat) - chat.contentOffset.y) > 2 { astray.append(wait) }
-      hold(1011, lines(106, 51))
-      _ = try await atRest()
-      if abs(end(chat) - chat.contentOffset.y) > 2 { astray.append(-wait) }
-      phone.brain.reset()
+  /// Opened on what it last held and given what it missed, whenever that comes, it's at its end, and kept
+  /// there as the next lands: it stayed at the few it opened on, less than a screenful.
+  func testOpensAtItsEnd() async throws {
+    for long in [false, true] {
+      var (short, astray, blank): ([Int], [Int], [Int]) = ([], [], [])
+      for wait in [0, 50, 100, 200, 300, 400, 500, 700, 1000] {
+        hold(1000, lines(100, 50, long: long))
+        window.rootViewController = UIHostingController(rootView: ChatPane(phone: phone, id: HOME))
+        try await Task.sleep(for: .milliseconds(wait))
+        hold(1010, lines(106, 50, long: long))
+        let page = try await atRest()
+        if page.contentSize.height <= page.bounds.height * 2 { short.append(wait) }
+        if abs(end(page) - page.contentOffset.y) > 1 { astray.append(wait) }
+        if bare(try look(page, new: true)) > 60 { blank.append(wait) }
+        hold(1011, lines(106, 51, long: long))
+        try await atRest()
+        if abs(end(page) - page.contentOffset.y) > 1 { astray.append(-wait) }
+        phone.brain.reset()
+      }
+      XCTAssertEqual(short, [], "less than two screenfuls, by how many ms after it opened what it missed came")
+      XCTAssertEqual(astray, [], "not at its end, or as the next landed (minus)")
+      XCTAssertEqual(blank, [], "nothing where there are lines")
     }
-    XCTAssertEqual(stuck, [], "less than two screenfuls, by how many ms after it opened what it missed came")
-    XCTAssertEqual(astray, [], "not at its end, or as the next landed (minus)")
   }
 
-  /// Scrolled up to the oldest line it draws, it stays there as the lines above that one come in, to the
-  /// point and in every frame, and as one lands below; and they stop coming once there's room. It ran on by
-  /// itself to its oldest, or what was being read jumped. The lines under it were never made: their height's
-  /// a guess, which each line that comes in changes.
-  func testStaysPutAsLinesComeInAbove() async throws {
-    hold(1000, lines(100, 400, long: true))
-    let chat = try await open(at: 300)
-    try await move(chat, to: top)
-    let was = try look(chat, new: true)
-    let off = try await moves(chat, from: was)
-    XCTAssertEqual(off, [0], "moved as lines came in above")
-    let above = chat.contentOffset.y
-    XCTAssertGreaterThan(above, chat.bounds.height, "nothing came in above")
-    XCTAssertLessThan(above, chat.bounds.height * 7, "they never stopped coming in")
-    hold(1010, lines(100, 401, long: true))
-    try await Task.sleep(for: .seconds(1))
-    XCTAssertEqual(moved(was, try look(chat)), 0, "moved as one landed below")
-    XCTAssertEqual(chat.contentOffset.y, above, accuracy: 1, "more came in as one landed below")
+  /// Wherever it's scrolled to there's what's said there, and it stays put, to the point and in every frame,
+  /// as lines come in above it and below, and as those above it change.
+  func testStaysPut() async throws {
+    hold(1000, lines(300, 60, long: true))
+    let page = try await open()
+    var (first, last) = (300, 359)
+    for y in [0, 60, 400, 2000] as [CGFloat] {
+      try await fly(page, to: top(page) + y)
+      XCTAssertLessThan(bare(try look(page, new: true)), 60, "nothing there, \(y) from its top")
+      first -= 50
+      var off = try await moves(page) { hold(1010, lines(first, last - first + 1, long: true)) }
+      XCTAssertEqual(off, [0], "moved as fifty came in above, \(y) from its top")
+      last += 1
+      off = try await moves(page) { hold(1011, lines(first, last - first + 1, long: true)) }
+      XCTAssertEqual(off, [0], "moved as one landed below, \(y) from its top")
+      // The fifty that came: above what's in view, or most of them.
+      off = try await moves(page) { hold(1012, lines(first, 49, long: true, more: " and a word more") + lines(first + 49, last - first - 48, long: true)) }
+      XCTAssertEqual(off, [0], "moved as those above it changed, \(y) from its top")
+    }
   }
 
   /// At the top of all it holds as the core's older ones come in, it stays there. The time over the oldest
   /// it held, and an ask raised before that one, went as they came.
   func testStaysPutAsOlderOnesArrive() async throws {
     hold(1000, lines(300, 40, long: true), asks: [ask(after: 280)])
-    let chat = try await open(at: 304)
-    try await move(chat, to: top)
-    _ = try await atRest()
-    let (was, tall) = (try look(chat, new: true), chat.contentSize.height)
-    hold(1010, lines(250, 90, long: true), asks: [ask(after: 280)])
-    let off = try await moves(chat, from: was)
+    let page = try await open()
+    try await fly(page, to: top(page))
+    let tall = page.contentSize.height
+    let off = try await moves(page) { hold(1010, lines(250, 90, long: true), asks: [ask(after: 280)]) }
     XCTAssertEqual(off, [0], "moved as older ones came in")
-    XCTAssertGreaterThan(chat.contentSize.height, tall + chat.bounds.height, "none came in")
+    XCTAssertGreaterThan(page.contentSize.height, tall + page.bounds.height, "none came in")
   }
 
-  /// Opened at the oldest line it holds, it's there with no word from the core; and what's at its end is
-  /// what's there when it's opened at that, an ask here.
-  func testOpensAtTheOldestItHolds() async throws {
-    hold(1000, lines(100, 40, long: true), asks: [ask(after: 139)])
-    let was = try look(await open(), new: true)
-    let chat = try await open(at: 100)
-    XCTAssertLessThan(chat.contentOffset.y - top(chat), 2, "not at the oldest it holds")
-    // What's below was never made, and its height's a guess till it is.
-    for _ in 0..<10 { try await move(chat, to: end) }
-    _ = try await atRest()
-    XCTAssertEqual(moved(was, try look(chat)), 0, "its end isn't as it was")
+  /// Opened at a line it's in the middle, however far up it is, and stays there as others come and go around
+  /// it; the oldest it holds, with no word from the core.
+  func testOpensAtALine() async throws {
+    for line in [100, 120, 300] {
+      hold(1000, lines(100, 400, long: true))
+      let page = try await open(at: line)
+      XCTAssertGreaterThan(end(page) - page.contentOffset.y, 5000, "at its end, not at \(line)")
+      XCTAssertLessThan(bare(try look(page, new: true)), 60, "nothing at \(line)")
+      if line == 100 { XCTAssertEqual(page.contentOffset.y, top(page), accuracy: 1, "not at the oldest it holds") }
+      let off = try await moves(page) { hold(1010, lines(line == 100 ? 100 : 60, line == 100 ? 401 : 441, long: true)) }
+      XCTAssertEqual(off, [0], "moved as lines came in around \(line)")
+      phone.brain.reset()
+    }
   }
 
   /// Opened at its newest line, or one so near its end that there's no screenful after it, it's at its end.
   func testOpensAtItsLastLines() async throws {
-    hold(1000, lines(100, 40, long: true))
+    hold(1000, lines(100, 40, long: true), asks: [ask(after: 139)])
     let was = try look(await open(), new: true)
     for line in [139, 138, 137] {
-      let chat = try await open(at: line)
-      XCTAssertEqual(end(chat), chat.contentOffset.y, accuracy: 2, "short of its end at \(line)")
-      XCTAssertEqual(moved(was, try look(chat, new: true)), 0, "its end isn't as it is at \(line)")
+      let page = try await open(at: line)
+      XCTAssertEqual(end(page), page.contentOffset.y, accuracy: 1, "short of its end at \(line)")
+      XCTAssertEqual(moved(was, try look(page, new: true)), 0, "its end isn't as it is at \(line)")
     }
   }
 
@@ -217,28 +235,81 @@ import XCTest
   /// lines came as there were.
   func testOpensOnAMessageStillOnItsWay() async throws {
     hold(1000, lines(100, 50, long: true))
-    let chat = try await open(at: 220)
-    XCTAssertGreaterThan(chat.contentSize.height, chat.bounds.height * 2, "it took in no more")
-    XCTAssertEqual(end(chat), chat.contentOffset.y, accuracy: 2, "not at its end before the message is in")
+    let page = try await open(at: 220)
+    XCTAssertEqual(end(page), page.contentOffset.y, accuracy: 1, "not at its end before the message is in")
     hold(1010, lines(200, 50, long: true))
-    _ = try await atRest()
-    XCTAssertGreaterThan(end(chat) - chat.contentOffset.y, 1000, "not at the message, thirty lines up")
+    try await atRest()
+    XCTAssertGreaterThan(end(page) - page.contentOffset.y, 1000, "not at the message, thirty lines up")
   }
 
   /// Sent to its top from its end, or from the line it was opened at, as a tap on the status bar does, it
-  /// stays there: it went back to where it was with the next ones that came in.
-  func testStaysAtItsTopSentThere() async throws {
+  /// stays there: it went back to where it was with the next line that landed. Sent back to its end, it's kept there.
+  func testStaysAtItsTop() async throws {
     for line in [nil, 300] {
       hold(1000, lines(100, 400, long: true))
-      let chat = try await open(at: line)
-      let (was, from) = (try look(chat, new: true), chat.contentOffset.y)
-      chat.setContentOffset(CGPoint(x: 0, y: top(chat)), animated: true)
-      for n in 0..<300 where n == 0 || chat.isScrollAnimating { try await Task.sleep(for: .milliseconds(16)) }
-      XCTAssertLessThan(chat.contentOffset.y, from - 1000, "it never got there")
-      let off = try await moves(chat, from: look(chat, new: true))
-      XCTAssertEqual(off, [0], "moved as lines came in above")
-      XCTAssertNil(moved(was, try look(chat)), "back where it was sent from")
+      let page = try await open(at: line)
+      try await fly(page, to: top(page))
+      XCTAssertEqual(page.contentOffset.y, top(page), accuracy: 1, "it never got there")
+      XCTAssertLessThan(bare(try look(page, new: true)), 60, "nothing at its top")
+      let off = try await moves(page) { hold(1010, lines(100, 401, long: true)) }
+      XCTAssertEqual(off, [0], "moved as one landed below")
+      try await fly(page, to: end(page))
+      hold(1011, lines(100, 402, long: true))
+      try await atRest()
+      XCTAssertEqual(end(page), page.contentOffset.y, accuracy: 1, "not kept at its end")
+      XCTAssertLessThan(bare(try look(page, new: true)), 60, "nothing at its end")
       phone.brain.reset()
+    }
+  }
+
+  /// Older ones come in while it's on its way to its top: it goes to the one it set out for, with them above
+  /// it. It flew on to theirs, and to that of the ones before them, to the oldest there is.
+  func testFliesToTheTopItSetOutFor() async throws {
+    hold(1000, lines(300, 60, long: true))
+    let page = try await open()
+    try await fly(page, to: top(page))
+    let was = try look(page, new: true)
+    try await fly(page, to: end(page))
+    try await fly(page, to: top(page)) { self.hold(1010, self.lines(250, 110, long: true)) }
+    XCTAssertGreaterThan(page.contentOffset.y, page.bounds.height, "none came in above it")
+    XCTAssertEqual(moved(was, try look(page, new: true)), 0, "not at the top it set out for")
+  }
+
+  /// A task opened on nothing, or on its last few steps, its transcript in at any moment after: at its end,
+  /// with nothing bare, and kept there as it works. Once in three it stood past its end, on nothing.
+  func testATaskOpensAtItsEnd() async throws {
+    func items(_ first: Int, _ count: Int) -> [JSON] {
+      (first..<first + count).map { n in
+        let seq = JSON.number(Double(n))
+        switch n % 5 {
+        case 0: return ["seq": seq, "turn": "t", "kind": "text", "text": .string("Lemon \(n)" + String(repeating: " and garden", count: n * 7 % 60))]
+        case 1, 3: return ["seq": seq, "turn": "t", "kind": "tool", "id": .string("c\(n)"), "name": "Bash", "input": ["description": .string("Water \(n)")]]
+        default: return ["seq": seq, "turn": "t", "kind": "result", "id": .string("c\(n - 1)"), "output": "done"]
+        }
+      }
+    }
+    func row(_ items: [JSON]) -> JSON {
+      [
+        "id": "task-1", "parent": .string("space:\(HOME)"), "title": "Count the lemons", "status": "running", "turn": "t", "opened": 1,
+        "home": .string(HOME), "since": 10, "items": .array(items),
+      ]
+    }
+    for on in [0, 10] {
+      var (astray, blank): ([Int], [Int]) = ([], [])
+      for wait in [0, 50, 150, 300, 600, 1000] {
+        phone.brain.hold(
+          2000,
+          Snapshot(["spaces": [["id": .string(HOME), "name": "Home"]], "threads": [row(items(1200 - on, on))], "backgroundJobs": []]))
+        window.rootViewController = UIHostingController(rootView: ThreadView(phone: phone, id: "task-1"))
+        try await Task.sleep(for: .milliseconds(wait))
+        phone.brain.addThreadPage("task-1", ["items": .array(items(1000, 200)), "more": true], before: .max)
+        let page = try await atRest()
+        if abs(end(page) - page.contentOffset.y) > 1 { astray.append(wait) }
+        if bare(try look(page, new: true)) > 60 { blank.append(wait) }
+        phone.brain.reset()
+      }
+      XCTAssertEqual(astray, [], "not at its end, by how many ms after it opened on \(on) its transcript came")
+      XCTAssertEqual(blank, [], "nothing where there are steps, opened on \(on)")
     }
   }
 }

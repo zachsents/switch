@@ -135,7 +135,7 @@ struct Said: View {
             .offset(x: min(pull, Self.reach) - 28)
         }
       }
-      .gesture(JotPan(axis: .across, tall: 0, across: 2, on: onReply != nil) { phase, _, by, _ in swiped(phase, by.x) })
+      .gesture(JotPan(axis: .across, tall: 0, across: 2, yields: true, on: onReply != nil) { phase, _, by, _ in swiped(phase, by.x) })
       .sensoryFeedback(.impact(weight: .light), trigger: pull >= Self.reach) { _, now in now }
       .frame(maxWidth: .infinity, alignment: agent ? .leading : .trailing)
       .padding(agent ? .trailing : .leading, 64)

@@ -133,7 +133,7 @@ extension Brain {
   /// Every space, warmest first, for the palette.
   var warmest: [Space] { live.sorted { warmth($0) > warmth($1) } }
 
-  struct ChatLine: Identifiable {
+  struct ChatLine: Identifiable, Equatable {
     let line: Line
     /// The other spaces it bears on, besides this one.
     let also: [String]
