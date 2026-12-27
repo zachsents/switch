@@ -35,8 +35,9 @@ struct SwitchboardApp: App {
       case .active:
         Trail.shared.note("active")
         // T3 Code's mobile wakeups: back within 10 s probes the socket; longer, the page is stale.
-        let away = backgrounded.map { Date().timeIntervalSince($0) } ?? 0
-        Phone.shared.active(long: away >= 10)
+        let away = backgrounded.map { Date().timeIntervalSince($0) }
+        Net.shared.fronted(away: away)
+        Phone.shared.active(long: (away ?? 0) >= 10)
         backgrounded = nil
       case .background:
         Trail.shared.note("background")
@@ -56,6 +57,17 @@ enum Route: Hashable {
   case thread(String)
   case memory
   case system
+
+  /// The kind of page it is, as the app's reports name it.
+  var screen: String {
+    switch self {
+    case .space(HOME): "home"
+    case .space: "space"
+    case .thread: "thread"
+    case .memory: "memory"
+    case .system: "system"
+    }
+  }
 }
 
 /// The app: one brain, its socket, the widget host, and what the phone tells the core.
@@ -101,6 +113,7 @@ final class Phone {
   private static let pairedKey = "paired"
 
   private init() {
+    Net.shared.launched()
     pairing.paired = { [weak self] credential in self?.paired(credential) }
     Outbox.shared.landed = { [weak self] e, seq in self?.landed(e, seq) }
     widgets.attach(
@@ -124,7 +137,8 @@ final class Phone {
       pairing.start(legacy)
     }
     // A link to open at launch (`-open switchboard://space/<id>`), as a tapped one would.
-    if let link = UserDefaults.standard.string(forKey: "open"), let url = URL(string: link) { open(url: url) }
+    // Once this is made: what opens a page asks for it.
+    if let link = UserDefaults.standard.string(forKey: "open"), let url = URL(string: link) { Task { self.open(url: url) } }
   }
 
   func active(long: Bool) {
@@ -152,7 +166,10 @@ final class Phone {
     self.credential = credential
     let sync = Sync(credential: credential, source: "iphone")
     sync.onSnapshot = { [weak self] seq, state in self?.snapshot(seq, state) }
-    sync.onEvents = { [brain] events in brain.apply(events) }
+    sync.onEvents = { [brain] events in
+      brain.apply(events)
+      if let first = events.first { Net.shared.events(events.count, from: first.time) }
+    }
     sync.onLink = { [brain] link in brain.link = link }
     sync.onUnauthorized = { [weak self] in self?.unpaired() }
     self.sync = sync
@@ -172,6 +189,7 @@ final class Phone {
 
   private func snapshot(_ seq: Int, _ state: Snapshot) {
     brain.applySnapshot(seq, state)
+    Net.shared.snapshot()
     brain.readAhead()
     Push.shared.tidy(open: Set(brain.actions.keys))
     if let wanted {
@@ -230,6 +248,7 @@ final class Phone {
 
   /// The core took a message: its bubble stays until its line is in.
   private func landed(_ e: Outbox.Entry, _ seq: Int) {
+    if let at = e.time { Net.shared.sent(Date().timeIntervalSince1970 * 1000 - at, files: e.files?.count ?? 0) }
     guard brain.seq < seq, !brain.arrived.contains(e.id), var p = Pending(e) else { return }
     p.landed = seq
     brain.pending[e.id] = p
@@ -403,7 +422,10 @@ final class Phone {
     guard let sync, paging.insert(key).inserted else { return }
     Task {
       defer { paging.remove(key) }
-      if let page = try? await sync.page(name, args) { done(page) }
+      if let page = try? await sync.page(name, args) {
+        done(page)
+        Net.shared.look()
+      }
     }
   }
 
@@ -440,6 +462,17 @@ final class Phone {
 
   // MARK: Going places
 
+  /// Whether the page in front has what it shows: the chat of its space, its thread's transcript.
+  var showing: Bool {
+    guard brain.ready else { return false }
+    return switch path.last {
+    case nil: brain.chats[HOME] != nil
+    case .space(let id): brain.chats[id] != nil
+    case .thread(let id): brain.threads[id]?.loaded == true
+    case .memory, .system: true
+    }
+  }
+
   /// The space the page in front is in.
   var here: String {
     for r in path.reversed() {
@@ -475,13 +508,12 @@ final class Phone {
     }
     if case .space(HOME) = route {
       path = []
-      return
-    }
-    if let at = path.lastIndex(of: route) {
+    } else if let at = path.lastIndex(of: route) {
       path = Array(path[...at])
-      return
+    } else {
+      path.append(route)
     }
-    path.append(route)
+    Net.shared.opening(route.screen)
   }
 
   /// An action item's space, scrolled to the item. Before the brain's read, once it is.

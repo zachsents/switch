@@ -11,6 +11,7 @@ import UIKit
 /// freezes it: a pass of the main thread that ran 100 ms or more (40 in a scroll, where a dropped
 /// frame or two is felt), with its stacks sampled while it
 /// ran (`stall`); the frames of opening a space and of each scroll of a chat (`frames`, a batch);
+/// how long it waited on the network (`net`, Net.swift);
 /// and MetricKit's daily metrics (`metrics`: hitches, hang times, these intervals' durations). Each
 /// is timings, counts and code addresses: no words of a message and no names. The same intervals
 /// go to Instruments (Points of Interest) as signposts.
@@ -264,7 +265,7 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     UserDefaults.standard.set(Array(sent.suffix(60)), forKey: Self.sentKey)
   }
 
-  private func emit(_ kind: String, _ data: JSON, binary: String? = nil) {
+  func emit(_ kind: String, _ data: JSON, binary: String? = nil) {
     let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
     var payload: [String: JSON] = [
       "client": "iphone", "device": .string(Phone.shared.device), "kind": .string(kind), "build": .string(build),

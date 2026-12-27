@@ -172,7 +172,10 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
 
   func start() {
     path.pathUpdateHandler = { [weak self] p in
-      Task { @MainActor in self?.pathChanged(p.status) }
+      Task { @MainActor in
+        Net.shared.path(p)
+        self?.pathChanged(p.status)
+      }
     }
     path.start(queue: .main)
     // Down time counts only while the app is in front and dialing: a suspended app isn't dialing, and what
@@ -222,6 +225,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     opened = nil
     if link != .down { setLink(.connecting) }
     t.resume()
+    Net.shared.dialed()
     receive(t, gen)
     establishing?.cancel()
     establishing = Task { [weak self] in
@@ -251,6 +255,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     guard t === task else { return }
     opened = Date()
     lastFrame = Date()
+    Net.shared.connected()
     downSince = nil
     lastFailure = ""
     establishing?.cancel()
@@ -274,6 +279,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
           self.lost(gen, failed: self.opened == nil)
         case .success(let message):
           self.lastFrame = Date()
+          Net.shared.heard(Self.bytes(message))
           // Read off the main thread (a snapshot runs to megabytes), then handled here in order:
           // the next frame is asked for only once this one is in.
           let read = await Self.read(message)
@@ -281,7 +287,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
           if let read {
             self.handle(read)
           } else {
-            Crashes.shared.failed("frame", "A frame from the core didn't read", Self.size(message))
+            Crashes.shared.failed("frame", "A frame from the core didn't read", "\(Self.bytes(message)) bytes")
           }
           self.receive(t, gen)
         }
@@ -342,12 +348,12 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     }
   }
 
-  /// A frame's size, for a report of one that didn't read.
-  private static func size(_ message: URLSessionWebSocketTask.Message) -> String {
+  /// A frame's size, as it was before the socket compressed it.
+  private static func bytes(_ message: URLSessionWebSocketTask.Message) -> Int {
     switch message {
-    case .string(let text): return "\(text.utf8.count) bytes of text"
-    case .data(let data): return "\(data.count) bytes"
-    @unknown default: return "unknown"
+    case .string(let text): text.utf8.count
+    case .data(let data): data.count
+    @unknown default: 0
     }
   }
 
@@ -372,6 +378,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     task?.cancel(with: .goingAway, reason: nil)
     task = nil
     opened = nil
+    Net.shared.lost()
     establishing?.cancel()
     if lived >= Self.backoffResetAfter { failures = 0 }
     let delay: Double
@@ -427,7 +434,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
         guard let self else { return }
         self.answered = max(self.answered, probe)
         guard self.generation == gen else { return }
-        if error != nil { self.lost(gen, failed: false) }
+        if error != nil { self.lost(gen, failed: false) } else { Net.shared.answered() }
       }
     }
     Task { [weak self] in

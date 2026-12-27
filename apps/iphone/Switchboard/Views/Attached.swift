@@ -228,6 +228,7 @@ struct RemoteImage: View {
         image = made
         return
       }
+      let asked = Date()
       guard let (data, response) = try? await URLSession.shared.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200,
         let shrunk = await Self.shrink(data, to: most * scale)
       else {
@@ -237,6 +238,7 @@ struct RemoteImage: View {
       let made = trims ? await Self.trim(shrunk) : shrunk
       Drawn.pictures.setObject(made, forKey: key)
       image = made
+      Net.shared.picture(Date().timeIntervalSince(asked) * 1000, bytes: data.count)
     }
   }
 
