@@ -65,10 +65,12 @@ import { BUN } from "./config.ts"
 import { allowFileOf, guardOf, installStandalone, machinesFileOf, standIn } from "./guard.ts"
 import { pipesSeen } from "./pipes-seen.ts"
 import { simGate } from "./sim-gate.ts"
+import { relayedHooks } from "./hook-relay.ts"
 import { decodeToHost, linkTime, pulledAt, SILENT_MS, spec } from "./link.ts"
 import { hostCode, pruneRetired, RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
 import { LOOPS_MS, runningLoops } from "./loops.ts"
 import { EVERY_MS, runaways } from "./runaway.ts"
+import { WORKED_MS, workers } from "./worked.ts"
 import { packFolder } from "./pack.ts"
 import { saved } from "./paired.ts"
 import { keptRuns } from "./kept-runs.ts"
@@ -755,6 +757,8 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     }
   }
   const guard = options.turns ? guardOf(root, options.provides) : undefined
+  // Its turns' hooks reach the core through here (hook-relay.ts); without it they run without them.
+  const hooks = yield* relayedHooks(options)
   // A script's shell, as a turn's, can't delete the top of the disk or the home folder (wipe.ts).
   const wipeBin =
     process.platform === "win32"
@@ -779,6 +783,8 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   const simBin =
     process.platform === "darwin" ? simGate(path.join(root, "sim-gate", "scripts"), false) : null
   const turns = new Map<string, Proc>()
+  /** The work each turn's process runs for, by its pid. */
+  const turnWorks = new Map<number, string>()
   // Held awake while the core runs turns here (its "awake"), so idle sleep never cuts one.
   const held = keepAwake()
   // A machine that's always on is held awake as long as its host runs, and a few minutes past it
@@ -874,6 +880,23 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         Effect.sleep(LOOPS_MS),
         Effect.promise(async () => {
           emit({ t: "loops", commands: await runningLoops() })
+        }),
+      ),
+    ),
+  )
+
+  // Which turns' commands ran, so a turn waiting for one isn't taken as stalled (worked.ts).
+  const worked = workers()
+  yield* Effect.forkScoped(
+    // periodic: a sample of CPU time; a command at work sends no word until it ends.
+    Effect.forever(
+      Effect.andThen(
+        Effect.sleep(WORKED_MS),
+        Effect.promise(async () => {
+          const works = await worked(turnWorks)
+          if (works.length > 0) {
+            emit({ t: "worked", works })
+          }
         }),
       ),
     ),
@@ -1395,6 +1418,9 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       }
       const p = spawned.value
       turns.set(m.id, p)
+      if (m.env.SWITCH_WORK !== undefined) {
+        turnWorks.set(p.pid, m.env.SWITCH_WORK)
+      }
       emit({
         t: "started",
         id: m.id,
@@ -1414,6 +1440,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       const err = pump(m.id, p.stderr, 2)
       void Promise.all([p.exited, out, err]).then(([code]) => {
         turns.delete(m.id)
+        turnWorks.delete(p.pid)
         emit({ t: "exit", id: m.id, code })
         return code
       })
@@ -1686,6 +1713,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
               ...(l.acp === undefined ? {} : { acp: l.acp }),
             })),
           ...(guard && { guard }),
+          ...hooks,
         },
       }),
     })

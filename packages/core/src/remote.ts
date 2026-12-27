@@ -72,6 +72,7 @@ export const remoteMachine = (
     readonly provides: readonly string[]
     readonly env: Readonly<Record<string, string>>
     readonly guard?: Guard
+    readonly hooks?: number
     /** How long a file ask waits for its answer (FS_MS; shorter in tests). */
     readonly fsMs?: number
     /** A file ask this slow is logged with the host's share (SLOW_ASK_MS; shorter in tests). */
@@ -270,6 +271,7 @@ export const remoteMachine = (
     provides: about.provides,
     env: about.env,
     ...(about.guard && { guard: about.guard }),
+    ...(about.hooks !== undefined && { hooks: about.hooks }),
     spawn,
     writeFile: (file, text, secret) => Effect.asVoid(ask("write", file, text, secret)),
     exists: (file) => Effect.map(ask("exists", file), (v) => v === true),
