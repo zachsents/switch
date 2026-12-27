@@ -424,10 +424,13 @@ export const takesUp = (t: Running, batch: readonly CliMessage[]) =>
       m.type === "stream_event",
   )
 
-/** A subagent's message as `turn.moved`, unless one was recorded within the minute. */
-const childMoved = (t: Running): Incoming[] => {
+/**
+ * What a subagent said, called or was answered as `turn.moved`, unless one was recorded within the
+ * minute. A call under way has a heartbeat (`tool_progress`) each 30 s, hung or not: no sign of work.
+ */
+const childMoved = (t: Running, m: CliMessage): Incoming[] => {
   const now = Date.now()
-  if (now - t.movedAt < MOVED_MS) {
+  if ((m.type !== "assistant" && m.type !== "user") || now - t.movedAt < MOVED_MS) {
     return []
   }
   t.movedAt = now
@@ -467,7 +470,7 @@ export const absorb = (t: Running, batch: readonly CliMessage[]) => {
       flush(true)
       absorbMessage(t, m, add, state)
     } else {
-      drafts.push(...childMoved(t))
+      drafts.push(...childMoved(t, m))
     }
   }
   flush(false)

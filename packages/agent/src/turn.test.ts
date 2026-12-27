@@ -101,4 +101,7 @@ test("a subagent at work is recorded once a minute while the turn itself says no
   expect(types([child("c")])).toEqual([])
   t.movedAt -= 60_000
   expect(types([child("d")])).toEqual(["turn.moved"])
+  // Claude Code's heartbeat for a call under way comes from a hung one too.
+  t.movedAt -= 60_000
+  expect(types([{ type: "tool_progress", parent_tool_use_id: "toolu_1" }])).toEqual([])
 })
