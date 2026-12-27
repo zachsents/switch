@@ -27,6 +27,8 @@ const SEGMENT = 1200
 const HEADERS = 60
 /** What a radio's own queue holds before a sender hears that it's full. */
 const QUEUE = 128 * 1024
+/** What a sender's socket holds of what it's yet to send, before the sender's made to wait. */
+const HELD = Math.ceil((128 * 1024) / SEGMENT)
 const FIRST_WINDOW = 10
 /** Before a lost packet with none behind it is sent again, at the least, and one that opens a connection. */
 const TIMEOUT = 300
@@ -38,6 +40,15 @@ const DIALS = [1, 1, 1, 1, 1, 2, 4, 8, 16, 32]
 interface Peer {
   write: (bytes: Uint8Array) => number
   end: () => unknown
+}
+
+interface Sender {
+  pause: () => void
+  resume: () => void
+}
+
+interface Phone extends Sender {
+  terminate: () => void
 }
 
 /** What's to be written to a socket, kept while it's full. */
@@ -121,6 +132,8 @@ export const slowLink = (
     private sent = 0
     private ended = false
     private flight: Timer | null = null
+    /** Whose it is, while it's made to wait. */
+    private held: Sender | null = null
     dead = false
 
     constructor(way: "up" | "down", opens: number, to: Outlet) {
@@ -135,9 +148,13 @@ export const slowLink = (
       )
     }
 
-    push(bytes: Uint8Array) {
+    push(bytes: Uint8Array, from: Sender) {
       for (let at = 0; at < bytes.length; at += SEGMENT) {
         this.waiting.push(bytes.slice(at, at + SEGMENT))
+      }
+      if (this.waiting.length > HELD) {
+        this.held = from
+        from.pause()
       }
       this.pump()
     }
@@ -166,6 +183,10 @@ export const slowLink = (
         if (bytes !== undefined) {
           this.send(bytes, now, rate)
         }
+      }
+      if (this.waiting.length <= HELD) {
+        this.held?.resume()
+        this.held = null
       }
       this.fly()
       if (this.ended && this.waiting.length === 0 && this.flying === 0) {
@@ -239,10 +260,11 @@ export const slowLink = (
     readonly down: Lane
     readonly phone: Outlet
     readonly core: Outlet
+    readonly from: Phone
   }
   const conns = new Set<Conn>()
 
-  const connect = (): Conn => {
+  const connect = (from: Phone): Conn => {
     const now = performance.now()
     const lost = random() < profile.loss ? OPENING : 0
     const opens = through(now + lost, OPENING, DIALS) + profile.rtt + random() * profile.jitter
@@ -253,6 +275,7 @@ export const slowLink = (
       down: new Lane("down", opens, phone),
       phone,
       core,
+      from,
     }
   }
 
@@ -261,7 +284,7 @@ export const slowLink = (
     port: ports.listen,
     socket: {
       open: async (socket) => {
-        const conn = connect()
+        const conn = connect(socket)
         socket.data = conn
         conns.add(conn)
         conn.phone.attach(socket)
@@ -272,8 +295,8 @@ export const slowLink = (
               hostname: "127.0.0.1",
               port: ports.core,
               socket: {
-                data: (_, bytes) => {
-                  conn.down.push(bytes)
+                data: (from, bytes) => {
+                  conn.down.push(bytes, from)
                 },
                 drain: () => {
                   conn.core.drain()
@@ -289,7 +312,7 @@ export const slowLink = (
         }
       },
       data: (socket, bytes) => {
-        socket.data.up.push(bytes)
+        socket.data.up.push(bytes, socket)
       },
       drain: (socket) => {
         socket.data.phone.drain()
@@ -321,6 +344,15 @@ export const slowLink = (
       for (const { up, down } of conns) {
         up.dead = true
         down.dead = true
+      }
+    },
+    /** The connections open now are closed, what was on its way lost: as iOS does an app's it puts away. */
+    cut: () => {
+      for (const { up, down, core, from } of conns) {
+        up.dead = true
+        down.dead = true
+        core.end()
+        from.terminate()
       }
     },
     stop: () => {

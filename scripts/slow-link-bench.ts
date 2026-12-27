@@ -168,9 +168,9 @@ const said = (text: string) =>
     ),
   )
 
-/** A phone's screen, `kb` big or so as a PNG: a picture whose grain makes its size, over lines of words. */
-const screenshot = async (kb: number) => {
-  const [width, height, head] = [1206, 2622, 54]
+/** A picture of lines of words, the first `grains` of its pixels grain, which packs to nothing smaller. */
+const drawn = (width: number, height: number, grains: number) => {
+  const head = 54
   const bitmap = new Uint8Array(head + width * height * 4).fill(250, head)
   const header = new DataView(bitmap.buffer)
   header.setUint16(0, 0x42_4d)
@@ -181,17 +181,29 @@ const screenshot = async (kb: number) => {
   header.setInt32(22, -height, true)
   header.setUint16(26, 1, true)
   header.setUint16(28, 32, true)
-  const grain = Math.round((kb * 1024) / 3) * 4
-  for (let at = 0; at < grain; at += 1) {
+  for (let at = 0; at < grains * 4; at += 1) {
     bitmap[head + at] = Math.floor(Math.random() * 256)
   }
-  for (let i = Math.ceil(grain / 4); i < width * height; i += 1) {
+  for (let i = grains; i < width * height; i += 1) {
     const [x, y] = [i % width, Math.trunc(i / width)]
     if (y % 60 < 28 && (Math.trunc(x / 9) * 7 + Math.trunc(y / 60) * 13) % 5 < 2) {
       bitmap.set([90, 40, 40], head + i * 4)
     }
   }
-  return await new Bun.Image(bitmap).png().blob()
+  return new Bun.Image(bitmap)
+}
+
+/** A phone's screen, `kb` big or so. */
+const screenshot = async (kb: number) =>
+  await drawn(1206, 2622, Math.round((kb * 1024) / 3))
+    .png()
+    .blob()
+
+/** A photo as a phone takes them, some 2 MB, in the simulator's library. */
+const takePhoto = async () => {
+  const photo = path.join(dir, "photo.jpg")
+  await Bun.write(photo, await drawn(3024, 4032, 500_000).jpeg({ quality: 85 }).bytes())
+  await Bun.$`xcrun simctl addmedia ${simulator} ${photo}`
 }
 
 await run(["bun", path.join(import.meta.dir, "slow-link-brain.ts"), brain])
@@ -238,8 +250,10 @@ const kept = async () => {
 }
 
 const does: Record<string, (of: string) => Promise<string> | string> = {
-  /** The link that pairs the app, through the bad link. */
+  /** The link that pairs the app, through the bad link; it may see the phone's photos, unasked. */
   pair: async () => {
+    await Bun.$`xcrun simctl privacy ${simulator} grant photos ${bundle}`
+    await takePhoto()
     const { offer } = await ask("/auth/offer", "{}", Schema.Struct({ offer: Schema.String }))
     return `switchboard://pair?core=${encodeURIComponent(`http://127.0.0.1:${LINK}`)}&offer=${offer}`
   },
@@ -322,6 +336,10 @@ const does: Record<string, (of: string) => Promise<string> | string> = {
   drop: () => {
     back = performance.now() + DROP
     link.drop(DROP)
+    return ""
+  },
+  cut: () => {
+    link.cut()
     return ""
   },
   /** As a deploy does. */
@@ -413,6 +431,7 @@ const SAYS: Record<string, readonly [what: string, ...of: string[]]> = {
   "open a space": ["open", "firstMs", "currentMs"],
   pictures: ["pictures", "longestMs"],
   "a picture at full size": ["test", "ms"],
+  "a photo, cut off part way": ["test", "ms"],
   send: ["send", "ms"],
   "send in an 8 s drop": ["send", "ms"],
   launch: ["launch", "firstMs", "currentMs"],

@@ -80,10 +80,11 @@ import XCTest
     app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
   }
 
-  /// The app may send notifications and know where it is, which it asks for once it's paired.
-  private func allow() {
-    let key = home.buttons.matching(NSPredicate(format: "label IN {'Allow', 'Allow While Using App'}")).firstMatch
-    for _ in 0..<2 where key.waitForExistence(timeout: 10) {
+  /// The app may do what it asks iOS for: notifications and where it is once it's paired, the photos as
+  /// they're first looked at.
+  private func allow(_ things: Int, within seconds: TimeInterval = 10) {
+    let key = home.buttons.matching(NSPredicate(format: "label IN {'Allow', 'Allow While Using App', 'Allow Full Access'}")).firstMatch
+    for _ in 0..<things where key.waitForExistence(timeout: seconds) {
       key.tap()
       _ = key.waitForNonExistence(timeout: 3)
     }
@@ -95,7 +96,7 @@ import XCTest
     bench = at
     app.launchArguments = ["-open", try await ask("pair")]
     app.launch()
-    allow()
+    allow(2)
     try await front()
     app.launchArguments = []
     try await front(anew: true)
@@ -146,6 +147,19 @@ import XCTest
       try await scene("send") { try await send("On one bar") }
       try await front()
       try await scene("send in an 8 s drop") { try await send("In a tunnel", dropped: true) }
+      try await front()
+      try await scene("a photo, cut off part way") {
+        tap(app.buttons["Attach"])
+        allow(1, within: 3)
+        tap(app.buttons["Photo"].firstMatch)
+        tap(app.buttons["Add 1"])
+        let added = Date()
+        try await send("On the trail", waits: false)
+        try await Task.sleep(for: .seconds(30 - Date().timeIntervalSince(added)))
+        try await ask("cut")
+        try await ask("landed", "On the trail")
+        try await ask("took", "\(Int(Date().timeIntervalSince(added) * 1000))")
+      }
 
       app.terminate()
       try await ask("forget")
@@ -162,13 +176,13 @@ import XCTest
     try await ask("quiet")
   }
 
-  private func send(_ words: String, dropped: Bool = false) async throws {
+  private func send(_ words: String, dropped: Bool = false, waits: Bool = true) async throws {
     tap(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Message'")).firstMatch)
     _ = app.keyboards.firstMatch.waitForExistence(timeout: 5)
     app.typeText(words)
     if dropped { try await ask("drop") }
     tap(app.buttons["Send"])
     picture("\(words), as it's sent")
-    try await ask("landed", words)
+    if waits { try await ask("landed", words) }
   }
 }
