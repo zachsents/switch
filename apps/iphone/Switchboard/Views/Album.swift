@@ -14,6 +14,8 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
   private let quick = QLPreviewController()
   /// The one on screen, or to be: Quick Look's own is NSNotFound till it has drawn one.
   private var at: Int
+  /// When it came there.
+  private var since = Date.distantPast
   /// When Quick Look was asked in. It waits till it has something drawn, on nothing till then.
   private var asked: Date?
   /// On screen, or on its way: UIKit drops one asked for as something else comes in, and never says so.
@@ -48,6 +50,8 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
     var stale: Bool { shown.withLock { $0.drawn.map { [now = $0.now] in $0 != now } ?? false } }
 
     func shows(_ file: URL?, _ title: String?) { shown.withLock { $0.now = Shown(file: file, title: title) } }
+    /// From what's here now, though Quick Look reads it only in a moment.
+    func drawing() { shown.withLock { $0.drawn = $0.now } }
   }
 
   private init(_ pictures: [Picture], at: Int) {
@@ -109,19 +113,16 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
 
   /// Another came on screen, or its file did.
   private func settle() {
-    let was = at
-    if up, pages.indices.contains(quick.currentPreviewItemIndex) { at = quick.currentPreviewItemIndex }
+    let on = quick.currentPreviewItemIndex
+    if up, on != at, pages.indices.contains(on) { (at, since) = (on, Date()) }
     if !up {
       if done.contains(at) { present() }
     } else if pages[at].stale {
-      if at == was {
-        again()
-      } else {
-        // Just turned to: once it's in, so there's something of it to stand over it.
-        Task {
-          try? await Task.sleep(for: .milliseconds(400))
-          if Self.open === self, pages[at].stale { again() }
-        }
+      // Just turned to: once it's in, so there's something of it to stand over it.
+      let (i, wait) = (at, 0.4 + since.timeIntervalSinceNow)
+      Task {
+        if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        if Self.open === self, at == i, pages[i].stale { again() }
       }
     }
     next()
@@ -129,6 +130,7 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
 
   /// The page on screen drawn again. Quick Look starts it from nothing: as it was stays over it meanwhile.
   private func again() {
+    pages[at].drawing()
     let was = quick.view.snapshotView(afterScreenUpdates: false)
     if let was { quick.view.addSubview(was) }
     quick.refreshCurrentPreviewItem()
