@@ -1,16 +1,19 @@
 // Claude Code hooks, over HTTP: before a tool call, the memories tied to it (triggered recall). A
 // call that changes something, with a memory the turn hasn't been shown yet, is held once: denied,
 // the memories its reason, so they're read before it runs rather than beside it; the next call of
-// its kind goes through. What changes something is the tools' to say: an extension's tool unless it
-// only looks (readOnlyHint) or what it changes stays in Switch (openWorldHint false: the brain, the
-// user's own chat), and Claude Code's own that write. A turn's own words reach no one now, so
-// its stop has nothing to check: the reply check reads what's said (autonomy app.ts `say`).
+// its kind goes through. Each memory is shown once a turn to each agent in it (a subagent reads apart
+// from the turn it works in), and again once its conversation is compacted: said before every call it
+// fits, it filled a long turn's context with copies. What changes something is the tools' to say: an
+// extension's tool unless it only looks (readOnlyHint) or what it changes stays in Switch
+// (openWorldHint false: the brain, the user's own chat), and Claude Code's own that write. A turn's
+// own words reach no one now, so its stop has nothing to check: the reply check reads what's said
+// (autonomy app.ts `say`).
 import { ChildStep } from "@switch/agent"
 import { Brain, defineRead, EventId } from "@switch/brain"
 import { Gateway } from "@switch/gateway"
 import { Models } from "@switch/models"
 import type { SpaceId, ThreadId, TurnId } from "@switch/brain"
-import { Effect, FiberSet } from "effect"
+import { Effect, FiberSet, Option } from "effect"
 
 import { field, text } from "./json.ts"
 import { renderMemories, triggered } from "./recall.ts"
@@ -30,12 +33,13 @@ export const hookSettings = (
     hooks: {
       PreToolUse: [
         ...before,
-        { matcher: "*", hooks: [{ type: "http", url: `${url}/pre-tool${query}`, timeout: 10 }] },
+        { matcher: "*", hooks: [{ type: "http", url: `${url}/pre-tool${query}`, timeout: 5 }] },
       ],
       ...(asked.length > 0 && { PermissionRequest: asked }),
       SubagentStart: [{ hooks: [{ type: "http", url: `${url}/stop${query}`, timeout: 5 }] }],
       SubagentStop: [{ hooks: [{ type: "http", url: `${url}/stop${query}`, timeout: 5 }] }],
-      Stop: [{ hooks: [{ type: "http", url: `${url}/stop${query}`, timeout: 20 }] }],
+      PreCompact: [{ hooks: [{ type: "http", url: `${url}/stop${query}`, timeout: 5 }] }],
+      Stop: [{ hooks: [{ type: "http", url: `${url}/stop${query}`, timeout: 5 }] }],
     },
   })
 
@@ -110,11 +114,40 @@ const APPS = "mcp__apps__"
 const kindOf = (tool: string, input: unknown) =>
   tool === `${APPS}call_tool` ? `${APPS}${text(field(input, "name"))}` : tool
 
-/** What a thread's turn has been shown before its calls, and the kinds held for it to call again. */
+/**
+ * How long a call waits on its memories (over 280 calls: 0.21 s at the mean, 0.46 s at the 99th
+ * percentile): past it, it goes without them, and they're still unseen.
+ */
+const LOOK = "1500 millis" as const
+
+/** What an agent has been shown before its calls, and the kinds held for it to call again. */
 interface Shown {
-  readonly turn: string
   readonly seen: Set<string>
   readonly held: Set<string>
+}
+
+/**
+ * What each agent of a thread's turn has been shown: the turn's own (`""`) and each subagent's, by
+ * its id. A new turn starts over.
+ */
+const shownByAgent = () => {
+  const threads = new Map<string, { readonly turn: string; readonly agents: Map<string, Shown> }>()
+  return {
+    of: (thread: string, turn: string, agent: string): Shown => {
+      let had = threads.get(thread)
+      if (had?.turn !== turn) {
+        had = { turn, agents: new Map() }
+        threads.set(thread, had)
+      }
+      const shown = had.agents.get(agent) ?? { seen: new Set(), held: new Set() }
+      had.agents.set(agent, shown)
+      return shown
+    },
+    /** It ended, or its conversation was compacted, what it was shown with it. */
+    forget: (thread: string, agent: string) => {
+      threads.get(thread)?.agents.delete(agent)
+    },
+  }
 }
 
 const toolsSoFarRead = defineRead("autonomy/hooks/tools-so-far", (db, thread: ThreadId) =>
@@ -161,16 +194,7 @@ export const hooks = Effect.fnUntraced(function* serving(
     const marks = listed?.tool.annotations
     return listed !== undefined && marks?.readOnlyHint !== true && marks?.openWorldHint !== false
   }
-  const shown = new Map<string, Shown>()
-  const shownIn = (thread: string, turn: string) => {
-    const had = shown.get(thread)
-    if (had?.turn === turn) {
-      return had
-    }
-    const fresh: Shown = { turn, seen: new Set(), held: new Set() }
-    shown.set(thread, fresh)
-    return fresh
-  }
+  const shown = shownByAgent()
 
   const childStep = (body: unknown, thread: ThreadId, turn: TurnId | null) =>
     Effect.gen(function* recording() {
@@ -198,31 +222,43 @@ export const hooks = Effect.fnUntraced(function* serving(
       ])
     })
 
-  const preTool = (body: unknown) =>
-    Effect.gen(function* pre() {
+  /** Whose call it is, its subagent's step recorded, and the memories it hasn't been shown. */
+  const look = (body: unknown, tool: string) =>
+    Effect.gen(function* looking() {
       const session = text(field(body, "session_id"))
       const where = whereIs(yield* brain.read(sessionRead, session), spaceOf)
-      if (where?.space === null || where === null) {
-        return {}
+      if (where === null || where.space === null) {
+        return null
       }
       yield* Effect.ignore(childStep(body, where.thread, where.turn))
-      const tool = text(field(body, "tool_name"))
       const input = JSON.stringify(field(body, "tool_input") ?? {})
       const before = yield* brain.read(toolsSoFarRead, where.thread)
-      const kept = yield* triggered(where.space, tool, input, before)
+      const to = shown.of(where.thread, where.turn ?? "", text(field(body, "agent_id")))
+      const kept = yield* triggered(where.space, tool, input, before, { skip: to.seen })
+      return { to, kept }
+    })
+
+  const preTool = (body: unknown) =>
+    Effect.gen(function* pre() {
+      const tool = text(field(body, "tool_name"))
+      const looked = Option.getOrNull(yield* Effect.timeoutOption(look(body, tool), LOOK))
+      if (looked === null) {
+        return {}
+      }
+      const { to } = looked
       const kind = kindOf(tool, field(body, "tool_input"))
-      const turn = shownIn(where.thread, where.turn ?? "")
-      const again = turn.held.delete(kind)
-      const unseen = kept.some((m) => !turn.seen.has(m.id))
+      const again = to.held.delete(kind)
+      // Not one a call beside it was shown meanwhile.
+      const kept = looked.kept.filter((m) => !to.seen.has(m.id))
       for (const m of kept) {
-        turn.seen.add(m.id)
+        to.seen.add(m.id)
       }
       if (kept.length === 0) {
         return {}
       }
       const memories = `Before this call:\n${renderMemories(kept)}`
-      if (unseen && !again && changes(kind)) {
-        turn.held.add(kind)
+      if (!again && changes(kind)) {
+        to.held.add(kind)
         return {
           hookSpecificOutput: {
             hookEventName: "PreToolUse",
@@ -239,6 +275,19 @@ export const hooks = Effect.fnUntraced(function* serving(
       }
     })
 
+  /** A subagent starting or ending, or a conversation about to be compacted. */
+  const told = (body: unknown) =>
+    Effect.gen(function* telling() {
+      const found = yield* brain.read(sessionRead, text(field(body, "session_id")))
+      if (found) {
+        if (field(body, "hook_event_name") !== "SubagentStart") {
+          shown.forget(found.thread, text(field(body, "agent_id")))
+        }
+        yield* childStep(body, found.thread, found.turn)
+      }
+      return {}
+    })
+
   return async (request: Request): Promise<Response> => {
     if (request.method !== "POST") {
       return new Response(null, { status: 405 })
@@ -249,15 +298,10 @@ export const hooks = Effect.fnUntraced(function* serving(
     if (path.endsWith("/pre-tool")) {
       handled = preTool(body)
     } else if (path.endsWith("/stop")) {
-      handled = text(field(body, "agent_id"))
-        ? Effect.gen(function* child() {
-            const found = yield* brain.read(sessionRead, text(field(body, "session_id")))
-            if (found) {
-              yield* childStep(body, found.thread, found.turn)
-            }
-            return {}
-          })
-        : stop()
+      handled =
+        text(field(body, "agent_id")) || field(body, "hook_event_name") === "PreCompact"
+          ? told(body)
+          : stop()
     }
     if (handled === null) {
       return new Response("Not found", { status: 404 })

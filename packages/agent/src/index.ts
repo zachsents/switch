@@ -31,6 +31,7 @@ export {
   TurnEnded,
   TurnInjected,
   TurnModel,
+  TurnMoved,
   TurnResult,
   TurnStarted,
   TurnSuggested,

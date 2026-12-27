@@ -86,6 +86,7 @@ import type { SpawnDelay } from "./stalls.ts"
 import { Stopping } from "./stopping.ts"
 import { loopsEvents } from "./loops.ts"
 import { stoppedRunaway } from "./runaway.ts"
+import { workedEvents } from "./worked.ts"
 import type { Remote } from "./remote.ts"
 import {
   guardMachines,
@@ -864,6 +865,7 @@ export const runtimeLayer = (options: {
                 provides: m.provides,
                 env: m.turns.env,
                 ...(m.turns.guard && { guard: m.turns.guard }),
+                ...(m.turns.hooks !== undefined && { hooks: m.turns.hooks }),
               })
               away = r
               const logins = m.turns.logins.map((l) => ({ ...l, id: `${m.machine}:${l.id}` }))
@@ -959,6 +961,12 @@ export const runtimeLayer = (options: {
                 return Effect.ignore(brain.ingest(loopsEvents(at.machine, m.commands)), {
                   log: "Warn",
                   message: "A host's loops couldn't be recorded",
+                })
+              }
+              if (at !== null && m.t === "worked") {
+                return Effect.ignore(brain.ingest(workedEvents(at.machine, m.works)), {
+                  log: "Warn",
+                  message: "A host's working commands couldn't be recorded",
                 })
               }
               if (at !== null && m.t === "runaway") {

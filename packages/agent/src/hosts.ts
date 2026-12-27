@@ -64,6 +64,8 @@ export interface Machine {
   /** The environment its processes start from. */
   readonly env: Readonly<Record<string, string>>
   readonly guard?: Guard
+  /** On a machine apart from the core's, the loopback port its host takes Claude Code's hooks on. */
+  readonly hooks?: number
   /** Can resolve a requested folder at spawn and return the actual cwd with the pid. */
   readonly resolveOnSpawn?: boolean
   readonly spawn: (
