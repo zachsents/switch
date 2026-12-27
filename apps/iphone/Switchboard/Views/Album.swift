@@ -24,19 +24,30 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
   private var coming: [Int: Task<Void, Never>] = [:]
   /// Those done with: here whole, or never to be.
   private var done: Set<Int> = []
-  /// Here whole since Quick Look last drew them.
-  private var stale: Set<Int> = []
   private let folder = URL.temporaryDirectory.appending(path: "album-\(UUID().uuidString)")
   /// Those still being sent, by links of its own: the app's go once their message is in.
   private var sending: [Int: URL] = [:]
 
   /// A picture's page: its file, and what's said over it in place of the file's name.
   nonisolated private final class Page: NSObject, QLPreviewItem {
-    private let shown = Mutex<(file: URL?, title: String?)>((nil, "Loading"))
-    var previewItemURL: URL? { shown.withLock { $0.file } }
-    var previewItemTitle: String? { shown.withLock { $0.title } }
+    private struct Shown: Equatable {
+      var file: URL?
+      var title: String? = "Loading"
+    }
+    private let shown = Mutex((now: Shown(), drawn: Shown?.none))
+    /// Read by Quick Look as it draws the page.
+    var previewItemURL: URL? {
+      shown.withLock {
+        $0.drawn = $0.now
+        return $0.now.file
+      }
+    }
+    var previewItemTitle: String? { shown.withLock { $0.now.title } }
+    var file: URL? { shown.withLock { $0.now.file } }
+    /// Drawn from less than what's here now.
+    var stale: Bool { shown.withLock { $0.drawn.map { [now = $0.now] in $0 != now } ?? false } }
 
-    func shows(_ file: URL?, _ title: String?) { shown.withLock { $0 = (file, title) } }
+    func shows(_ file: URL?, _ title: String?) { shown.withLock { $0.now = Shown(file: file, title: title) } }
   }
 
   private init(_ pictures: [Picture], at: Int) {
@@ -72,7 +83,6 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
   private func present() {
     guard Self.open === self, asked == nil, let top = Self.top else { return }
     asked = Date()
-    stale = []
     quick.overrideUserInterfaceStyle = top.traitCollection.userInterfaceStyle
     turned = quick.observe(\.currentPreviewItemIndex) { [weak self] _, _ in MainActor.assumeIsolated { self?.settle() } }
     top.present(quick, animated: true) { [weak self, quick] in
@@ -99,11 +109,20 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
 
   /// Another came on screen, or its file did.
   private func settle() {
+    let was = at
     if up, pages.indices.contains(quick.currentPreviewItemIndex) { at = quick.currentPreviewItemIndex }
     if !up {
       if done.contains(at) { present() }
-    } else if stale.remove(at) != nil {
-      again()
+    } else if pages[at].stale {
+      if at == was {
+        again()
+      } else {
+        // Just turned to: once it's in, so there's something of it to stand over it.
+        Task {
+          try? await Task.sleep(for: .milliseconds(400))
+          if Self.open === self, pages[at].stale { again() }
+        }
+      }
     }
     next()
   }
@@ -129,11 +148,11 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
           let warm = await Warm.forPreview(file)
           return finished(i, warm, nil)
         } catch let never as Blobs.Failed {
-          return finished(i, pages[i].previewItemURL, never.reason)
+          return finished(i, pages[i].file, never.reason)
         } catch {
           // The core's comes once it's back in reach; elsewhere there may be no such place.
           tries += 1
-          if tries == 3, !pictures[i].ours { return finished(i, pages[i].previewItemURL, "Didn't download") }
+          if tries == 3, !pictures[i].ours { return finished(i, pages[i].file, "Didn't download") }
           try? await Blobs.backInReach()
         }
       }
@@ -144,7 +163,7 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
   private func finished(_ i: Int, _ file: URL?, _ said: String?) {
     guard !Task.isCancelled else { return }
     pages[i].shows(file, said)
-    (done, stale) = (done.union([i]), stale.union([i]))
+    done.insert(i)
     settle()
   }
 
@@ -159,7 +178,7 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
 
   func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
     let page = pages[index]
-    if page.previewItemURL == nil, let drawn = pictures[index].drawn, let file = kept(drawn, index) { page.shows(file, page.previewItemTitle) }
+    if page.file == nil, let drawn = pictures[index].drawn, let file = kept(drawn, index) { page.shows(file, page.previewItemTitle) }
     return page
   }
 
