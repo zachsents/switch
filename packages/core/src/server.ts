@@ -132,6 +132,7 @@ import { errorsWatch } from "./errors-watch.ts"
 import { self } from "./self.ts"
 import { scriptsApp } from "./scripts-app.ts"
 import { usageApp } from "./usage.ts"
+import { ownersRoute } from "./owners.ts"
 import { eventsRoute, scriptsConfig, scriptsRetire, scriptsRoute } from "./scripts.ts"
 import { loopsConfig } from "./loops.ts"
 import { itemChecks } from "./item-checks.ts"
@@ -798,6 +799,7 @@ const layerRoutes = HttpRouter.serve(
     queryRoute,
     routeRoute,
     eventsRoute,
+    ownersRoute,
     errorsRoute,
     scriptsRoute,
     modelsRoute,

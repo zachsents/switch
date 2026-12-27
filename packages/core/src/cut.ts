@@ -13,7 +13,7 @@ const MIN = 60_000
 /** Its carry-on starts within a minute or two when a host has room: this long without one, none comes. */
 export const CUT_MS = 10 * MIN
 /** One cut longer ago than this was left, and says nothing new. */
-const LEFT_MS = 24 * 60 * MIN
+export const LEFT_MS = 24 * 60 * MIN
 
 export interface Cut {
   readonly parent: ThreadId
