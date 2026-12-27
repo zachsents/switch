@@ -127,11 +127,14 @@ enum Blobs {
     return signed(c?.url)
   }
 
+  /// Whether it's the core that serves it.
+  static func ours(_ url: URL) -> Bool { base.map { url.host() == $0.host() && url.port == $0.port } == true }
+
   /// A picture to be drawn at most `side` pixels long: of one of the core's blobs, its small copy (a
   /// screenshot's is a tenth of it, seconds sooner on a bad link); any other link as it is.
   static func small(_ url: URL, side: CGFloat) -> URL {
     let parts = url.pathComponents
-    guard let base, url.host() == base.host(), url.port == base.port, parts.count == 3, parts[1] == "blobs",
+    guard ours(url), parts.count == 3, parts[1] == "blobs",
       var c = URLComponents(url: url, resolvingAgainstBaseURL: true)
     else { return url }
     c.path += "/small"

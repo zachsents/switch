@@ -108,6 +108,8 @@ struct JotButton<Label: View>: View {
   }
 
   private func hold() {
+    // Said as the finger's lifted, its own time may be next in line to say it again.
+    holding.task?.cancel()
     holding.spent = true
     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     widget?.send(node.id, .hold)

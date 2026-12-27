@@ -273,6 +273,9 @@ struct Picture {
     return try await ReplyImage.file(alt: alt, link: link)
   }
 
+  /// The core's to give, not some other place's.
+  var ours: Bool { attachment != nil || Blobs.resolve(link).map(Blobs.ours) == true }
+
   /// As it's drawn on a page, while it is.
   var drawn: UIImage? { Drawn.latest(attachment.map(Drawn.key) ?? Blobs.resolve(link)?.absoluteString ?? "") }
 }

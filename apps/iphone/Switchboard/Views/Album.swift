@@ -27,6 +27,8 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
   /// Here whole since Quick Look last drew them.
   private var stale: Set<Int> = []
   private let folder = URL.temporaryDirectory.appending(path: "album-\(UUID().uuidString)")
+  /// Those still being sent, by links of its own: the app's go once their message is in.
+  private var sending: [Int: URL] = [:]
 
   /// A picture's page: its file, and what's said over it in place of the file's name.
   nonisolated private final class Page: NSObject, QLPreviewItem {
@@ -45,6 +47,12 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
     quick.dataSource = self
     quick.delegate = self
     quick.currentPreviewItemIndex = at
+    for (i, picture) in pictures.enumerated() {
+      guard let local = picture.attachment?.local else { continue }
+      let own = folder.appending(path: "\(i)/\(local.lastPathComponent)")
+      try? FileManager.default.createDirectory(at: own.deletingLastPathComponent(), withIntermediateDirectories: true)
+      if (try? FileManager.default.linkItem(at: local, to: own)) != nil { sending[i] = own }
+    }
   }
 
   /// Opened on picture `at`, over whatever's on screen: whole from the start when it's here, or comes in
@@ -75,10 +83,11 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
     }
   }
 
-  /// Put away, when something else is opened under it.
+  /// Put away, when something else is opened under it: at once, as what's opened may be a sheet, which
+  /// isn't let in while another is on its way out.
   static func close() {
     guard let album = open else { return }
-    album.quick.presentingViewController?.dismiss(animated: true)
+    album.quick.presentingViewController?.dismiss(animated: false)
     album.ended()
   }
 
@@ -113,26 +122,30 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
       return
     }
     coming[i] = Task {
+      var tries = 0
       while !Task.isCancelled {
         do {
-          let file = await Warm.forPreview(try await pictures[i].file())
-          if Task.isCancelled { return }
-          whole(file, i)
-          return settle()
+          let file = if let own = sending[i] { own } else { try await pictures[i].file() }
+          let warm = await Warm.forPreview(file)
+          return finished(i, warm, nil)
         } catch let never as Blobs.Failed {
-          pages[i].shows(pages[i].previewItemURL, never.reason)
-          (done, stale) = (done.union([i]), stale.union([i]))
-          return settle()
+          return finished(i, pages[i].previewItemURL, never.reason)
         } catch {
+          // The core's comes once it's back in reach; elsewhere there may be no such place.
+          tries += 1
+          if tries == 3, !pictures[i].ours { return finished(i, pages[i].previewItemURL, "Didn't download") }
           try? await Blobs.backInReach()
         }
       }
     }
   }
 
-  private func whole(_ file: URL, _ i: Int) {
-    pages[i].shows(file, nil)
+  /// Nothing more comes of picture `i`: it's here whole, or why it never will be is said.
+  private func finished(_ i: Int, _ file: URL?, _ said: String?) {
+    guard !Task.isCancelled else { return }
+    pages[i].shows(file, said)
     (done, stale) = (done.union([i]), stale.union([i]))
+    settle()
   }
 
   private func ended() {
