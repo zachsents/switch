@@ -118,7 +118,7 @@ import XCTest
 
     // The one it sends below, in the phone's library.
     try await ask("photo")
-    for _ in 0..<(given["ROUNDS"].flatMap { Int($0) } ?? 3) {
+    for round in 0..<(given["ROUNDS"].flatMap { Int($0) } ?? 3) {
       app.terminate()
       try await ask("forget")
       try await scene("launch, nothing kept") { app.launch() }
@@ -161,8 +161,16 @@ import XCTest
       try await front(anew: true)
       try await scene("send") { try await send("On one bar") }
       try await front()
-      try await scene("send in an 8 s drop") { try await send("In a tunnel", dropped: true) }
-      try await front()
+      let words = "In a tunnel " + String(round + 1)
+      try await scene("send in an 8 s drop") { try await send(words, dropped: true) }
+
+      // Coming back with the keyboard up after a second send can leave XCTest waiting a minute
+      // per tap for an animation to end. Start fresh after the core has the message (send checks
+      // that), and check this round's bubble is in view on the chat we come back to.
+      try await front(anew: true)
+      let sent = app.staticTexts[words].firstMatch
+      XCTAssert(sent.waitForExistence(timeout: 15) && sent.isHittable, "Missing the latest message: " + words)
+      picture("Back after the drop")
       try await scene("a photo, cut off part way") {
         tap(app.buttons["Attach"])
         allow(within: 3)
