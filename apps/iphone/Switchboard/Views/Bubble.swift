@@ -135,25 +135,21 @@ struct Said: View {
             .offset(x: min(pull, Self.reach) - 28)
         }
       }
-      .simultaneousGesture(swipe)
+      .gesture(JotPan(axis: .across, tall: 0, across: 2, on: onReply != nil) { phase, _, by, _ in swiped(phase, by.x) })
       .sensoryFeedback(.impact(weight: .light), trigger: pull >= Self.reach) { _, now in now }
       .frame(maxWidth: .infinity, alignment: agent ? .leading : .trailing)
       .padding(agent ? .trailing : .leading, 64)
   }
 
-  /// Sideways to the right, past `reach`: a reply. Up and down is the chat's scroll.
-  private var swipe: some Gesture {
-    DragGesture(minimumDistance: 16)
-      .onChanged { v in
-        guard onReply != nil, v.translation.width > 0, abs(v.translation.width) > abs(v.translation.height) * 2 || pull > 0 else { return }
-        // Past the reach it pulls harder.
-        let x = v.translation.width
-        pull = x <= Self.reach ? x : Self.reach + (x - Self.reach) / 4
-      }
-      .onEnded { _ in
-        if pull >= Self.reach { onReply?() }
-        withAnimation(.spring(duration: 0.25)) { pull = 0 }
-      }
+  /// Sideways to the right, past `reach`: a reply. Up and down is the chat's scroll, from the first: a drag
+  /// of SwiftUI's begins whichever way it goes, and a flick begun on a bubble never scrolled.
+  private func swiped(_ phase: Jot.Phase, _ x: CGFloat) {
+    guard phase == .end || phase == .cancel else {
+      // Past the reach it pulls harder.
+      return pull = x <= Self.reach ? max(0, x) : Self.reach + (x - Self.reach) / 4
+    }
+    if phase == .end, pull >= Self.reach { onReply?() }
+    withAnimation(.spring(duration: 0.25)) { pull = 0 }
   }
 
   @ViewBuilder private func words(_ segment: String, last: Bool) -> some View {
