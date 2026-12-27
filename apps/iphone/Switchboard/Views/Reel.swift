@@ -93,11 +93,6 @@ nonisolated struct Laid<ID: Hashable & Sendable>: Sendable {
     return first..<max(first, self.first { tops[$0] >= to })
   }
 
-  /// The rows with some of them between two places, but no more than so many to either side of some of them.
-  func rows(_ from: CGFloat, _ to: CGFloat, around some: Range<Int>, by most: Int) -> Range<Int> {
-    rows(from, to).clamped(to: some.lowerBound - most..<some.upperBound + most)
-  }
-
   /// The first row that's so, as all after it are.
   func first(_ so: (Int) -> Bool) -> Int {
     var (low, high) = (0, ids.count)

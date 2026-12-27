@@ -103,6 +103,12 @@ struct ChatPane: View {
     read()
   }
 
+  /// Whether the core's to be asked for more of it: little's left above what's in view, or it holds none of it (an
+  /// archived space's).
+  private func wants(_ lines: [Brain.ChatLine]) -> Bool {
+    root == nil && brain.chatHeld(id)?.more != false && (lines.isEmpty ? brain.ready : scroller.nearTop)
+  }
+
   /// In front, at its latest: read, unless a line further up's been asked for and isn't in yet.
   private func read() {
     guard root == nil, discussion == nil, phase == .active, scroller.atEnd, phone.chatAt[id].map({ $0 == shown }) ?? true else { return }
@@ -160,9 +166,9 @@ struct ChatPane: View {
       .scrollDismissesKeyboard(.interactively)
       .onScrollPhaseChange { _, now in Perf.shared.scrolling(now == .tracking || now == .interacting || now == .decelerating) }
       // Older ones, before they're scrolled up to; refused, asked for again, less and less often.
-      .task(id: scroller.nearTop ? lines.first?.id ?? "" : nil) {
+      .task(id: wants(lines) ? lines.first?.id ?? "" : nil) {
         var wait = 1
-        while !Task.isCancelled, root == nil, scroller.nearTop, brain.chatHeld(id)?.more != false {
+        while !Task.isCancelled, wants(brain.chat(id)) {
           phone.olderChat(id)
           try? await Task.sleep(for: .seconds(wait))
           wait = min(wait * 2, 30)

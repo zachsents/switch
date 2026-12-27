@@ -40,10 +40,6 @@ import SwiftUI
   private static var few: Int { 4 }
   /// A screenful, about.
   private static var page: Int { 8 }
-  /// The most made ahead to either side of what's in view, and the most kept there: a screen of lines of a
-  /// word or two is some twenty of them.
-  private static var ahead: Int { 24 }
-  private static var most: Int { 40 }
 
   var atEnd: Bool { held == .end }
 
@@ -169,8 +165,9 @@ import SwiftUI
 
   private func look() {
     guard let view else { return }
-    // Not on its way there: each page of older ones made it another top, and it asked for the next, to the oldest there is.
-    let near = !flying && y + view.adjustedContentInset.top < view.bounds.height * (held == .end ? 1.5 : 4)
+    // Not before it has a row: it asked for fifty more as every chat opened. And not on its way there: each page of older
+    // ones made it another top, and it asked for the next, to the oldest there is.
+    let near = !laid.ids.isEmpty && !flying && y + view.adjustedContentInset.top < view.bounds.height * (held == .end ? 1.5 : 4)
     if near != nearTop { nearTop = near }
   }
 
@@ -186,7 +183,7 @@ import SwiftUI
     let (y, high) = (place(new), view.bounds.height)
     // Those there are stay, unless they're far off.
     let was = Set(laid.made.map { laid.ids[$0] })
-    let kept = flying ? 0..<ids.count : new.rows(y - 6 * high, y + 7 * high, around: new.rows(y, y + high), by: Self.most)
+    let kept = flying ? 0..<ids.count : new.rows(y - 6 * high, y + 7 * high)
     var made = Set(kept.filter { was.contains(ids[$0]) })
     let (seen, near) = missing(new, y, made)
     made.formUnion(seen.isEmpty ? near.prefix(touched ? 1 : 2) : seen.prefix(made.count < Self.page || flying ? Self.few : .max))
@@ -204,11 +201,10 @@ import SwiftUI
     func nearest(_ rows: Range<Int>) -> [Int] {
       rows.filter { !made.contains($0) }.sorted { abs(laid.tops[$0] + laid.tops[$0 + 1] - 2 * by) < abs(laid.tops[$1] + laid.tops[$1 + 1] - 2 * by) }
     }
-    let inView = laid.rows(y, y + high)
-    let seen = nearest(inView)
+    let seen = nearest(laid.rows(y, y + high))
     guard seen.isEmpty, settled, !flying else { return (seen, []) }
     let reach = touched ? high : 2 * high
-    return ([], nearest(laid.rows(y - reach, y + high + reach, around: inView, by: Self.ahead)))
+    return ([], nearest(laid.rows(y - reach, y + high + reach)))
   }
 
   /// The rest of those wanted: the ones in view in the next frames, the others a couple at a time.
