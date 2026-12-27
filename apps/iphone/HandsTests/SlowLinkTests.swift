@@ -69,10 +69,17 @@ import XCTest
   private let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
   /// The first of the two in Library, at the end of its chat: by where it is on the screen, which is the
-  /// home screen's to say. Asked where anything of its own is, the app lays out more of the chat, and
-  /// something else is there by the time it's tapped.
+  /// home screen's to say. Asked where anything of its own is, the app is looked over whole first.
   private func tapPicture() {
     home.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -132, dy: -224)).tap()
+  }
+
+  /// A finger's drag to the left, as to the next picture, held at its end: XCTest's own swipe went unheard on
+  /// a hosted Mac.
+  private func dragLeft() {
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).press(
+      forDuration: 0.03, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)), withVelocity: .default,
+      thenHoldForDuration: 0.1)
   }
 
   /// Quick Look's own title of what it shows.
@@ -80,14 +87,12 @@ import XCTest
     app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
   }
 
-  /// The app may do what it asks iOS for: notifications and where it is once it's paired, the photos as
-  /// they're first looked at.
-  private func allow(_ things: Int, within seconds: TimeInterval = 10) {
-    let key = home.buttons.matching(NSPredicate(format: "label IN {'Allow', 'Allow While Using App', 'Allow Full Access'}")).firstMatch
-    for _ in 0..<things where key.waitForExistence(timeout: seconds) {
-      key.tap()
-      _ = key.waitForNonExistence(timeout: 3)
-    }
+  /// The app may do what it asks iOS for: notifications once it's paired, the photos as they're first looked at.
+  private func allow(within seconds: TimeInterval = 10) {
+    let key = home.buttons.matching(NSPredicate(format: "label IN {'Allow', 'Allow Full Access'}")).firstMatch
+    guard key.waitForExistence(timeout: seconds) else { return }
+    key.tap()
+    _ = key.waitForNonExistence(timeout: 3)
   }
 
   func testOneBar() async throws {
@@ -96,7 +101,7 @@ import XCTest
     bench = at
     app.launchArguments = ["-open", try await ask("pair")]
     app.launch()
-    allow(2)
+    allow()
     try await front()
     app.launchArguments = []
     try await front(anew: true)
@@ -139,7 +144,7 @@ import XCTest
         XCTAssert(titled("Screen 1").waitForExistence(timeout: 120))
         try await ask("took", "\(Int(Date().timeIntervalSince(tapped) * 1000))")
         try await ask("quiet")
-        app.swipeLeft()
+        dragLeft()
         XCTAssert(titled("Screen 2").waitForExistence(timeout: 10))
       }
 
@@ -150,7 +155,7 @@ import XCTest
       try await front()
       try await scene("a photo, cut off part way") {
         tap(app.buttons["Attach"])
-        allow(1, within: 3)
+        allow(within: 3)
         tap(app.buttons["Photo"].firstMatch)
         tap(app.buttons["Add 1"])
         let added = Date()

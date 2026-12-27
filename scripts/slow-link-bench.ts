@@ -250,9 +250,10 @@ const kept = async () => {
 }
 
 const does: Record<string, (of: string) => Promise<string> | string> = {
-  /** The link that pairs the app, through the bad link; it may see the phone's photos, unasked. */
+  /** The link that pairs the app, through the bad link; it may see the phone's photos and where it is, unasked. */
   pair: async () => {
     await Bun.$`xcrun simctl privacy ${simulator} grant photos ${bundle}`
+    await Bun.$`xcrun simctl privacy ${simulator} grant location ${bundle}`
     await takePhoto()
     const { offer } = await ask("/auth/offer", "{}", Schema.Struct({ offer: Schema.String }))
     return `switchboard://pair?core=${encodeURIComponent(`http://127.0.0.1:${LINK}`)}&offer=${offer}`
