@@ -14,7 +14,7 @@ import { Context, Effect, Option } from "effect"
 
 import { field, jsonOf } from "./json.ts"
 
-const when = (ms: number) =>
+export const when = (ms: number) =>
   Temporal.Instant.fromEpochMilliseconds(ms)
     .toZonedDateTimeISO(Temporal.Now.timeZoneId())
     .toLocaleString("en-US", {
@@ -25,7 +25,7 @@ const when = (ms: number) =>
       minute: "2-digit",
     })
 
-const ago = (ms: number) => {
+export const ago = (ms: number) => {
   const m = Math.max(0, Math.round(ms / 60_000))
   if (m < 60) {
     return `${m}m ago`
@@ -33,7 +33,8 @@ const ago = (ms: number) => {
   return m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`
 }
 
-const flat = (text: string, max: number) => text.replaceAll(/\s+/gu, " ").trim().slice(0, max)
+export const flat = (text: string, max: number) =>
+  text.replaceAll(/\s+/gu, " ").trim().slice(0, max)
 
 /** Whether the user's words reached this turn: their message began it or a steer of theirs joined. */
 export const theirsIn = (db: Database, turn: string) =>
