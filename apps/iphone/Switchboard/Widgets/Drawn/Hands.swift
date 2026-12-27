@@ -267,6 +267,8 @@ struct JotPan: UIGestureRecognizerRepresentable {
   let tall: CGFloat
   /// How many times further across than down it goes to be sideways.
   var across: CGFloat = 1
+  /// What scrolls sideways under the finger goes before it: a formula wider than its message.
+  var yields = false
   /// Taller than this, it's a surface the page scrolls under, not a handle.
   nonisolated private static let handle: CGFloat = 176
   /// A finger rested this long on a surface means it, not the page.
@@ -286,6 +288,7 @@ struct JotPan: UIGestureRecognizerRepresentable {
   func updateUIGestureRecognizer(_ pan: Pan, context: Context) {
     context.coordinator.axis = axis
     context.coordinator.across = across
+    context.coordinator.yields = yields
     context.coordinator.surface = tall > Self.handle
     pan.isEnabled = on
   }
@@ -306,8 +309,19 @@ struct JotPan: UIGestureRecognizerRepresentable {
   final class Pan: UIPanGestureRecognizer {
     /// When the finger came down.
     private(set) var down: TimeInterval = 0
+    /// What it came down on.
+    private weak var on: UIView?
+
+    /// That's in something that scrolls sideways, and no other way.
+    var overScroller: Bool {
+      var up = on
+      while let v = up, !(v is UIScrollView) { up = v.superview }
+      guard let scroll = up as? UIScrollView else { return false }
+      return scroll.contentSize.width > scroll.bounds.width + 1 && scroll.contentSize.height <= scroll.bounds.height + 1
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-      if numberOfTouches == 0 { down = touches.first?.timestamp ?? 0 }
+      if numberOfTouches == 0 { (down, on) = (touches.first?.timestamp ?? 0, touches.first?.view) }
       super.touchesBegan(touches, with: event)
     }
   }
@@ -315,10 +329,11 @@ struct JotPan: UIGestureRecognizerRepresentable {
   final class Coordinator: NSObject, UIGestureRecognizerDelegate {
     var axis = Jot.Axis.both
     var across: CGFloat = 1
+    var yields = false
     var surface = false
 
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-      guard let pan = recognizer as? Pan, let view = pan.view else { return false }
+      guard let pan = recognizer as? Pan, let view = pan.view, !yields || !pan.overScroller else { return false }
       let by = pan.translation(in: view)
       let v = pan.velocity(in: view)
       let sideways = abs(by.x) + abs(v.x) / 50 > (abs(by.y) + abs(v.y) / 50) * across
