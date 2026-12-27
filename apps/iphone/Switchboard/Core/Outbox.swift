@@ -244,7 +244,9 @@ final class Outbox {
     sending = []
     for t in timers.values { t.cancel() }
     timers = [:]
+    let was = core
     core = sync.map { Self.key($0.credential.core) } ?? Self.unpaired
+    if core != was { Tray.clear() }
     if core != Self.unpaired, let old = doc.cores.removeValue(forKey: Self.unpaired) {
       here.entries += old.entries.filter { e in !here.entries.contains { $0.id == e.id } }
       here.drafts.merge(old.drafts) { kept, _ in kept }
@@ -262,6 +264,13 @@ final class Outbox {
     guard here.drafts[place] != draft else { return }
     if draft.isEmpty { here.drafts[place] = nil } else { here.drafts[place] = draft }
     save()
+  }
+
+  /// What's attached in a box, whether it's on screen or not.
+  func keep(_ files: [File], at place: String) {
+    var d = here.drafts[place] ?? Draft(text: "")
+    d.files = files.isEmpty ? nil : files
+    keep(d, at: place)
   }
 
   /// A message the core said no to, back in its box (after what's there) and out of the outbox.

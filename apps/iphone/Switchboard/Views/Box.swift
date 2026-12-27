@@ -103,7 +103,7 @@ struct Box: View {
   let onSend: (Words, [Outbox.File], [Reply]) -> Void
   @State private var writing = Writing()
   @State private var replies: [Reply] = []
-  @State private var tray = Tray()
+  private var tray: Tray { .at(place) }
   @State private var attaching = false
   /// An edit is in it: what's typed isn't kept.
   @State private var paused = false
@@ -235,7 +235,6 @@ struct Box: View {
     .sheet(isPresented: $attaching) { AttachSheet(tray: tray) }
     .onAppear {
       writing.changed = keep
-      tray.changed = keep
       restore()
     }
     .onChange(of: Outbox.shared.retaken[place]) {
@@ -325,7 +324,8 @@ struct Box: View {
       guard let at = ref.anchor?.at else { return ref }
       return ref.placed(at: min(words.text.utf16.count, max(0, at - trim)))
     }
-    onSend(words, tray.handOver(), paused ? [] : refs)
+    // An edit takes the words alone: what's attached stays, as it's of the message begun before it.
+    onSend(words, paused ? [] : tray.handOver(), paused ? [] : refs)
     caret = nil
     replies = []
     writing.clear()

@@ -7,14 +7,29 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// What's attached in the message box, each going up as soon as it's picked: read into a file of its
-/// own (a photo as JPEG, a video as recorded) kept where the Outbox keeps a file's bytes, then
-/// streamed to the core's blobs.
+/// What's attached in a place's message box, each going up as soon as it's picked: read into a file of
+/// its own (a photo as JPEG, a video as recorded) kept where the Outbox keeps a file's bytes, then
+/// streamed to the core's blobs. It's the place's, not the box's: a box left with a photo on its way
+/// is another once it's come back to, and has the same one in it.
 @MainActor @Observable
 final class Tray {
   private(set) var items: [Picked] = []
-  /// Told when what's in it changes, to keep it with the box's draft.
-  @ObservationIgnored var changed: () -> Void = {}
+  @ObservationIgnored private let place: String
+  private static var all: [String: Tray] = [:]
+
+  private init(_ place: String) { self.place = place }
+
+  static func at(_ place: String) -> Tray {
+    let tray = all[place] ?? Tray(place)
+    all[place] = tray
+    return tray
+  }
+
+  /// Another core's boxes from here on.
+  static func clear() { all = [:] }
+
+  /// Kept with the box's draft, whatever that says by now.
+  private func changed() { Outbox.shared.keep(files, at: place) }
 
   var isEmpty: Bool { items.isEmpty }
   /// Any still being read into a file of its own.
