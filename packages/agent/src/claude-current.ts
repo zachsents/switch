@@ -3,8 +3,9 @@
 // `claude` on sat on Dec 7's version for two weeks, where `opus` was still the model before (Dec 21).
 // So each host runs `claude update`, the native installer's own: a new version lands beside the old
 // one, `~/.local/bin/claude` moves to it in one step, and a version still running is kept. A turn
-// goes on with the program it started; the next one starts the new.
-import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
+// goes on with the program it started; the next one starts the new. A machine with no network doesn't
+// look: a laptop asleep wakes now and then without one (Dec 27: 87 failed looks came in at once).
+import { readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 import { Effect } from "effect"
@@ -20,10 +21,9 @@ const EVERY_MS = 60 * 60_000
 const RETRY_MS = 10 * 60_000
 /** A download on a slow link. */
 const UPDATE_MS = 10 * 60_000
-/** This long without a look that worked is a fault, once a few in a row failed: a laptop just back
- * from days asleep fails one or two while its network comes up. */
+/** This much of failing looks, each standing for the wait to the next, is a fault: time asleep or
+ * offline has none, so it doesn't count. */
 const STALE_MS = 24 * 60 * 60_000
-const FAILED = 3
 
 type Env = Readonly<Record<string, string | undefined>>
 
@@ -106,13 +106,13 @@ export const updateClaude = async (state: string, given: Env = process.env): Pro
   return version === from ? { state: "current", version } : { state: "updated", from, version }
 }
 
-/** When a look last worked, kept over the host's restarts: a deploy restarts it several times a day. */
-const workedAt = (file: string) => {
+/** The looks that failed since one worked, kept over the host's restarts: a deploy restarts it
+ * several times a day. */
+const failedIn = (file: string) => {
   try {
-    return statSync(file).mtimeMs
+    return Number(readFileSync(file, "utf-8"))
   } catch {
-    writeFileSync(file, "")
-    return Date.now()
+    return 0
   }
 }
 
@@ -131,10 +131,12 @@ export interface Keeping {
   readonly retry: number
   readonly stale: number
   readonly update: () => Promise<Updated>
+  /** Whether the machine has no network now. */
+  readonly offline: Effect.Effect<boolean>
   readonly report: typeof reportError
 }
 
-/** Looks every hour while its host runs; a day without a look that worked is reported. */
+/** Looks every hour while its host runs online; a day of looks that failed is reported. */
 export const keepClaudeCurrent = (state: string, given: Partial<Keeping> = {}) =>
   Effect.gen(function* keeping() {
     const k: Keeping = {
@@ -143,16 +145,15 @@ export const keepClaudeCurrent = (state: string, given: Partial<Keeping> = {}) =
       retry: RETRY_MS,
       stale: STALE_MS,
       update: async () => await updateClaude(state),
+      offline: Effect.succeed(false),
       report: reportError,
       ...given,
     }
     const file = path.join(state, "host", "claude-current")
     let said = ""
-    let failed = 0
     let reported = 0
     const worked = (u: Updated) =>
       Effect.gen(function* working() {
-        failed = 0
         writeFileSync(file, "")
         const line = lineOf(u)
         if (line !== said) {
@@ -163,12 +164,17 @@ export const keepClaudeCurrent = (state: string, given: Partial<Keeping> = {}) =
       })
     const failing = (reason: string) =>
       Effect.gen(function* failure() {
-        failed += 1
+        // The network went during the look.
+        if (yield* k.offline) {
+          return k.retry
+        }
+        const failed = failedIn(file) + 1
+        writeFileSync(file, String(failed))
         said = ""
         yield* Effect.logWarning(`Claude Code didn't update: ${reason}`)
         const now = Date.now()
         // Said again each day it lasts, so its surprise stays open as long as it's so.
-        if (failed >= FAILED && now - workedAt(file) >= k.stale && now - reported >= k.stale) {
+        if (failed * k.retry >= k.stale && now - reported >= k.stale) {
           reported = now
           k.report({
             surface: "host",
@@ -179,11 +185,13 @@ export const keepClaudeCurrent = (state: string, given: Partial<Keeping> = {}) =
         }
         return k.retry
       })
-    const look = Effect.tryPromise({
+    const tried = Effect.tryPromise({
       try: k.update,
       catch: (error) => (error instanceof Error ? error.message : String(error)),
     }).pipe(Effect.matchEffect({ onSuccess: worked, onFailure: failing }))
-    workedAt(file)
+    const look = k.offline.pipe(
+      Effect.flatMap((offline) => (offline ? Effect.succeed(k.retry) : tried)),
+    )
     yield* Effect.sleep(k.first)
     // periodic: a new version sends no word, and Claude Code itself looks only in a terminal.
     yield* look.pipe(

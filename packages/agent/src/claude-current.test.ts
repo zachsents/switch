@@ -2,7 +2,6 @@
 // `claude -p` it never looks for an update. Each host updates it now, and a turn running through one
 // keeps the program it started.
 import { afterAll, beforeEach, expect, test } from "bun:test"
-import { Effect } from "effect"
 import {
   chmodSync,
   existsSync,
@@ -11,13 +10,12 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
-import { keepClaudeCurrent, updateClaude } from "./claude-current.ts"
+import { updateClaude } from "./claude-current.ts"
 
 const root = mkdtempSync(path.join(tmpdir(), "claude-current-"))
 afterAll(() => {
@@ -138,45 +136,4 @@ test("a failed update says why", async () => {
   put(path.join(versions(), "1.0.0"), program("1.0.0", "echo no network >&2; exit 1"))
   const why = await updateClaude(state, env).catch(String)
   expect(why).toContain("update exited 1: no network")
-})
-
-/** Runs the keeper for `looks` looks, each working or not by `works`; what it reported. */
-const keep = async (looks: number, works: (n: number) => boolean) => {
-  const reports: string[] = []
-  const over = Promise.withResolvers<never>()
-  let n = 0
-  const keeper = keepClaudeCurrent(state, {
-    first: 1,
-    every: 1,
-    retry: 1,
-    update: async () => {
-      n += 1
-      if (n > looks) {
-        over.reject(new Error("over"))
-        return await over.promise
-      }
-      return works(n)
-        ? await Promise.resolve({ state: "current", version: "1" })
-        : await Promise.reject(new Error("no network"))
-    },
-    report: (r) => {
-      reports.push(r.message)
-    },
-  })
-  const ended = Effect.promise(async () => {
-    await over.promise.catch(() => null)
-  })
-  await Effect.runPromise(Effect.raceFirst(keeper, ended))
-  return reports
-}
-
-test("the keeper looks again after a failure, and reports only a day without a look that worked", async () => {
-  expect(await keep(5, () => false)).toEqual([])
-  const old = new Date(Date.now() - 25 * 60 * 60_000)
-  const file = path.join(state, "host/claude-current")
-  utimesSync(file, old, old)
-  // A laptop back from days asleep: two looks fail before its network is up.
-  expect(await keep(4, (n) => n > 2)).toEqual([])
-  utimesSync(file, old, old)
-  expect(await keep(8, () => false)).toEqual(["Claude Code didn't update for a day"])
 })

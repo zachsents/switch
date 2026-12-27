@@ -903,7 +903,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   )
 
   // The Claude Code this machine's turns start (claude-current.ts).
-  yield* Effect.forkScoped(keepClaudeCurrent(options.dir))
+  yield* Effect.forkScoped(keepClaudeCurrent(options.dir, { offline: uplinkDown }))
 
   const write = (r: Running, m: Json) => {
     r.proc?.write(`${JSON.stringify(m)}\n`)
