@@ -60,6 +60,24 @@ struct Reel<Row: Identifiable & Equatable, Content: View, Foot: View>: View wher
   }
 }
 
+extension View {
+  /// Asks for the rows before `first`, nil while none are wanted; refused, again, less and less often. The ones that
+  /// came in last are laid out before it asks: until then little's left above what's in view, and it asked for fifty
+  /// more than it had to.
+  func older(before first: (some Equatable)?, _ ask: @escaping () -> Void) -> some View {
+    task(id: first) {
+      guard first != nil else { return }
+      var wait = 1
+      await Frames.pass()
+      while !Task.isCancelled {
+        ask()
+        try? await Task.sleep(for: .seconds(wait))
+        wait = min(wait * 2, 30)
+      }
+    }
+  }
+}
+
 /// Which row a view of the column's is; the foot's is after the last.
 private nonisolated struct Which: LayoutValueKey {
   static let defaultValue: Int? = nil

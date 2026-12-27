@@ -103,15 +103,8 @@ private struct Transcript: View {
       if let t { foot(t) }
     }
     .scrollDismissesKeyboard(.interactively)
-    // Older ones, before they're scrolled up to; refused, asked for again, less and less often.
-    .task(id: wants(all) ? all.first?.id ?? 0 : nil) {
-      var wait = 1
-      while !Task.isCancelled, wants(Block.of(brain.thread(id)?.items ?? [])) {
-        phone.olderItems(id)
-        try? await Task.sleep(for: .seconds(wait))
-        wait = min(wait * 2, 30)
-      }
-    }
+    // Before they're scrolled up to.
+    .older(before: wants(all) ? all.first?.id ?? 0 : nil) { phone.olderItems(id) }
   }
 
   @ViewBuilder private func block(_ b: Block) -> some View {

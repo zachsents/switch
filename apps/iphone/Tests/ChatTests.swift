@@ -3,12 +3,21 @@ import XCTest
 
 @testable import Switchboard
 
-/// A column by itself: its rows, and how many there were each time little was left above what's in view.
+/// A column by itself, and the first of its rows each time it asked for the fifty before: they're a moment coming.
 @MainActor @Observable private final class Shelf {
   struct Jar: Identifiable, Equatable, Sendable { let id: Int }
   let scroller = Scroller<Int>()
   var jars: [Jar] = []
-  @ObservationIgnored var near: [Int] = []
+  @ObservationIgnored var asked: [Int] = []
+
+  func ask() {
+    guard let first = jars.first?.id else { return }
+    asked.append(first)
+    Task {
+      try? await Task.sleep(for: .milliseconds(100))
+      jars = (first - 50..<first).map(Jar.init) + jars
+    }
+  }
 }
 
 private struct ShelfPage: View {
@@ -16,7 +25,7 @@ private struct ShelfPage: View {
 
   var body: some View {
     Reel(rows: shelf.jars, scroller: shelf.scroller, about: { _ in 90 }) { Text("Jar \($0.id)").frame(height: 100) } foot: { EmptyView() }
-      .onChange(of: shelf.scroller.nearTop, initial: true) { _, near in if near { shelf.near.append(shelf.jars.count) } }
+      .older(before: shelf.scroller.nearTop ? shelf.jars.first?.id : nil) { shelf.ask() }
   }
 }
 
@@ -295,9 +304,9 @@ private struct ShelfPage: View {
     XCTAssertEqual(moved(was, try look(page, new: true)), 0, "not at the top it set out for")
   }
 
-  /// A chat asks for older lines once little's left above what's in view, not as it opens: on nothing yet, it
-  /// asked for fifty more each time.
-  func testAsksForNoneAsItOpens() async throws {
+  /// A chat asks for older lines once little's left above what's in view: not as it opens, nor again as they come
+  /// in. It did both.
+  func testAsksForOlderOnce() async throws {
     for wait in [0, 50, 400] {
       let shelf = Shelf()
       window.rootViewController = UIHostingController(rootView: ShelfPage(shelf: shelf))
@@ -305,9 +314,10 @@ private struct ShelfPage: View {
       shelf.jars = (100..<150).map { .init(id: $0) }
       let page = try await atRest()
       XCTAssertEqual(end(page), page.contentOffset.y, accuracy: 1, "not at its end")
-      XCTAssertEqual(shelf.near, [], "near its top as it opened, its rows in \(wait) ms after it")
+      XCTAssertEqual(shelf.asked, [], "asked as it opened, its rows in \(wait) ms after it")
       try await fly(page, to: top(page))
-      XCTAssertEqual(shelf.near, [50], "not near its top there")
+      XCTAssertEqual(shelf.asked, [100], "not asked once at its top")
+      XCTAssertEqual(shelf.jars.count, 100, "older ones not in")
     }
   }
 

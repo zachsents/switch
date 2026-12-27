@@ -165,15 +165,8 @@ struct ChatPane: View {
       }
       .scrollDismissesKeyboard(.interactively)
       .onScrollPhaseChange { _, now in Perf.shared.scrolling(now == .tracking || now == .interacting || now == .decelerating) }
-      // Older ones, before they're scrolled up to; refused, asked for again, less and less often.
-      .task(id: wants(lines) ? lines.first?.id ?? "" : nil) {
-        var wait = 1
-        while !Task.isCancelled, wants(brain.chat(id)) {
-          phone.olderChat(id)
-          try? await Task.sleep(for: .seconds(wait))
-          wait = min(wait * 2, 30)
-        }
-      }
+      // Before they're scrolled up to.
+      .older(before: wants(lines) ? lines.first?.id ?? "" : nil) { phone.olderChat(id) }
       // By its ends too: fifty lines are replaced by fifty others after days away.
       .onChange(of: [lines.first?.id, lines.last?.id, String(lines.count)]) {
         Perf.shared.lines = lines.count
