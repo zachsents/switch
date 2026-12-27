@@ -12,6 +12,8 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
   private let pictures: [Picture]
   private let pages: [Page]
   private let quick = QLPreviewController()
+  /// The one on screen, or to be: Quick Look's own is NSNotFound till it has drawn one.
+  private var at: Int
   /// All the way in.
   private var up = false
   private var turned: NSKeyValueObservation?
@@ -33,6 +35,7 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
 
   private init(_ pictures: [Picture], at: Int) {
     self.pictures = pictures
+    self.at = at
     pages = pictures.map { _ in Page() }
     super.init()
     quick.dataSource = self
@@ -80,7 +83,7 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
 
   /// Another came on screen, or its file did.
   private func settle() {
-    let at = quick.currentPreviewItemIndex
+    if up, pages.indices.contains(quick.currentPreviewItemIndex) { at = quick.currentPreviewItemIndex }
     if !up {
       if done.contains(at) { present() }
     } else if stale.remove(at) != nil {
@@ -99,7 +102,6 @@ final class Album: NSObject, QLPreviewControllerDataSource, QLPreviewControllerD
 
   /// The one on screen before any other, then those a swipe or two away, one at a time.
   private func next() {
-    let at = quick.currentPreviewItemIndex
     guard let i = [at, at + 1, at - 1, at + 2, at - 2].first(where: { pages.indices.contains($0) && !done.contains($0) }), coming[i] == nil else {
       return
     }
