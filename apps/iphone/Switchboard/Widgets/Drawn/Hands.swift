@@ -42,6 +42,8 @@ extension EnvironmentValues {
 @MainActor private final class Holding {
   /// The hold (or a repeat, or its tip) took this press: letting go isn't one more.
   var spent = false
+  /// When it's been held for its time.
+  var due: ContinuousClock.Instant?
   var task: Task<Void, Never>?
 }
 
@@ -63,6 +65,8 @@ struct JotButton<Label: View>: View {
   var body: some View {
     let on = node.own.on
     Button {
+      // The app may be too busy to say its time's up till the finger is.
+      if !holding.spent, let due = holding.due, due <= .now { hold() }
       if holding.spent { return holding.spent = false }
       if press { widget?.send(node.id, .press()) }
     } label: {
@@ -76,19 +80,17 @@ struct JotButton<Label: View>: View {
 
   private func held(_ down: Bool) {
     holding.task?.cancel()
-    holding.task = nil
+    (holding.task, holding.due) = (nil, nil)
     guard down else { return }
     holding.spent = false
     let on = node.own.on
+    holding.due = on.hold.map { .now + .milliseconds($0) }
     let tip = node.own.tip != nil
     guard on.hold != nil || on.again || tip else { return }
     holding.task = Task { [holding, weak widget] in
-      if let ms = on.hold {
-        try? await Task.sleep(for: .milliseconds(ms))
-        guard !Task.isCancelled else { return }
-        holding.spent = true
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        widget?.send(node.id, .hold)
+      if let due = holding.due {
+        try? await Task.sleep(until: due)
+        if !Task.isCancelled { hold() }
       } else if on.again {
         try? await Task.sleep(for: .milliseconds(400))
         while !Task.isCancelled {
@@ -103,6 +105,12 @@ struct JotButton<Label: View>: View {
         tipped = true
       }
     }
+  }
+
+  private func hold() {
+    holding.spent = true
+    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    widget?.send(node.id, .hold)
   }
 
   private struct Held: ButtonStyle {
