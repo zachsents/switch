@@ -41,7 +41,7 @@ struct ThreadView: View {
                     Said(agent: false, ink: ink, text: item.text)
                   }
                 case .steps(let tools):
-                  StepsView(tools: tools, results: results, apps: brain.appNames)
+                  StepsView(tools: tools, results: results, apps: brain.appNames) { phone.wholeItems(id, $0) }
                 }
               }
               let streaming = brain.streaming(id)
@@ -121,7 +121,7 @@ struct ThreadView: View {
       }
     }
     .modifier(Seen(phone: phone, surface: "thread", item: id))
-    .onAppear { phone.olderItems(id) }
+    .onAppear { phone.latestItems(id) }
   }
 }
 

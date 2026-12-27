@@ -9,8 +9,9 @@ import UIKit
 /// frames can all be quick while what they show is an hour old. Each launch, return to the front, page
 /// opened and message sent is a record: when it first had something to show (`firstMs`), when that was
 /// the core's latest (`currentMs`; none when the user left before), and what it took, as sockets
-/// dialed, when one opened and first said something, bytes, and the kind of network. Timings, counts
-/// and kinds: no words, and no name of a space, a person, a network or a place.
+/// dialed, when one opened and first said something, bytes, and the kind of network. A launch says
+/// when what the last run held was in (`keptMs`), if it held anything. Timings, counts and kinds: no
+/// words, and no name of a space, a person, a network or a place.
 @MainActor
 final class Net {
   static let shared = Net()
@@ -38,7 +39,6 @@ final class Net {
   }
 
   private var waits: [Wait] = []
-  private var settling: Task<Void, Never>?
   private var looking = false
   private var batch: [JSON] = []
   /// Pages opened with all they show here and current: only counted.
@@ -48,9 +48,6 @@ final class Net {
   /// The app has been in front since it was launched.
   private var fronted = false
   private let born = CACurrentMediaTime()
-
-  /// With nothing older coming in for this long, what came last was current. A test's slow link needs longer.
-  private static let settle = UserDefaults.standard.object(forKey: "netSettle") as? Double ?? 3
 
   private init() {
     NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
@@ -65,6 +62,9 @@ final class Net {
     let ago = Self.age()
     begin("launch", ago: ago < 2 ? ago : 0, info: ["prewarmed": .bool(ago >= 2)])
   }
+
+  /// It's opened on what the last run held.
+  func kept() { each { if $0.what == "launch" { $0.info["keptMs"] = Self.ms($0.now) } } }
 
   /// In front, after `away` seconds behind; none for a launch, or a glance at Control Center.
   func fronted(away: Double?) {
@@ -87,7 +87,6 @@ final class Net {
   func opening(_ screen: String) {
     waits.removeAll { $0.what == "open" }
     begin("open", info: ["screen": .string(screen)])
-    if waits.count == 1, isCurrent { waits[0].current = 0 }
     look()
   }
 
@@ -109,22 +108,13 @@ final class Net {
 
   // MARK: What the socket tells
 
-  /// Whether what's held is the core's latest, as far as the socket has said.
-  private(set) var isCurrent = false
-
   func path(_ p: NWPath) { path = p }
 
   func dialed() { each { $0.dials += 1 } }
 
-  func connected() {
-    each { if $0.connected == nil { $0.connected = $0.now } }
-    caughtUp()
-  }
+  func connected() { each { if $0.connected == nil { $0.connected = $0.now } } }
 
-  func lost() {
-    isCurrent = false
-    each { $0.lost += 1 }
-  }
+  func lost() { each { $0.lost += 1 } }
 
   func heard(_ bytes: Int) {
     each {
@@ -134,47 +124,31 @@ final class Net {
     }
   }
 
-  func snapshot() {
-    each { $0.snapshots += 1 }
-    caughtUp()
-    look()
-  }
+  func snapshot() { each { $0.snapshots += 1 } }
 
-  /// Events, the first stamped `time`: one from before a wait began is it catching up.
-  func events(_ n: Int, from time: Double) {
-    each { $0.events += n }
-    if waits.contains(where: { time < $0.wall }) { caughtUp() }
-    look()
-  }
-
-  /// The live socket answered: all sent before its answer is in.
-  func answered() { caughtUp() }
-
-  /// Current, unless something older still comes.
-  private func caughtUp() {
-    each { $0.current = $0.now }
-    settling?.cancel()
-    settling = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(Self.settle))
-      guard !Task.isCancelled else { return }
-      self?.isCurrent = true
-      self?.end()
-    }
-  }
+  func events(_ n: Int) { each { $0.events += n } }
 
   private func each(_ change: (inout Wait) -> Void) { for i in waits.indices { change(&waits[i]) } }
 
   // MARK: What's on screen
 
-  /// Whether the page in front has something to show yet: then it's on screen two frames from now.
+  /// What the page in front shows by now, on screen two frames from here: something, or all there is.
   func look() {
-    guard fronted, !looking, waits.contains(where: { $0.first == nil }), Phone.shared.showing else { return }
+    guard fronted, !looking else { return }
+    let (shows, whole) = (Phone.shared.showing, Phone.shared.whole)
+    guard waits.contains(where: { ($0.first == nil && shows) || ($0.current == nil && whole) }) else { return }
     looking = true
+    let asked = CACurrentMediaTime()
     Task {
       await Frames.pass()
       looking = false
-      each { if $0.first == nil { $0.first = $0.now } }
+      for i in waits.indices where waits[i].begun <= asked {
+        let now = waits[i].now
+        if waits[i].first == nil { waits[i].first = now }
+        if whole, waits[i].current == nil { waits[i].current = now }
+      }
       end()
+      look()
     }
   }
 
@@ -182,7 +156,6 @@ final class Net {
 
   /// Waits that are over, recorded.
   private func end() {
-    guard isCurrent else { return }
     let over = waits.filter { $0.first != nil && $0.current != nil }
     waits.removeAll { $0.first != nil && $0.current != nil }
     for w in over { record(w) }
@@ -191,7 +164,6 @@ final class Net {
 
   /// The app's left: what it still waited for is told as it stands.
   private func left() {
-    settling?.cancel()
     for w in waits { record(w) }
     waits = []
     flush()

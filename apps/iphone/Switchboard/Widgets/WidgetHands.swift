@@ -77,7 +77,7 @@
           heard.append("told \(path) \(String(decoding: body, as: UTF8.self)) \(Self.now)")
           return Data(#"{"content":[]}"#.utf8)
         }, watch: { _ in })
-      await widgets.list()
+      await widgets.list().value
     }
 
     /// Who has the keys, and which popups are open: what a picture of a failure can't say.

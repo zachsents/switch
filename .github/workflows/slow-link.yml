@@ -1,0 +1,104 @@
+# The iPhone app on one bar of LTE (scripts/slow-link-bench.ts): one commit's app and core on a hosted
+# Mac, a bad link between them, and a made-up brain as big as a real one. The run's summary says how
+# long each thing a person does took, as the app itself told it, and its artifact has pictures of each. Run
+# it on two commits to see what a change did. This is public, its log and artifact too, and nothing in it
+# is anyone's.
+name: Slow link
+run-name: Slow link ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "The commit to try, in full"
+        required: true
+      rounds:
+        description: "How many times over"
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  phone:
+    # A standard runner (free for a public repository), never a larger one (-large, -xlarge: billed).
+    runs-on: xcode-27
+    timeout-minutes: 100
+    env:
+      # The Xcode it builds with, whichever the runner has by default.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      # xcodebuild hands it to the test, without its prefix.
+      TEST_RUNNER_ROUNDS: ${{ inputs.rounds }}
+    steps:
+      # This workflow's own commit has the bench and the test, the other the app and the core.
+      - uses: actions/checkout@v5
+        with:
+          path: bench
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+          path: tried
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tried/apps/view/target
+          key: slow-link-view-${{ hashFiles('tried/apps/view/Cargo.lock', 'tried/apps/iphone/view.sh') }}-${{ inputs.sha }}
+          restore-keys: slow-link-view-${{ hashFiles('tried/apps/view/Cargo.lock', 'tried/apps/iphone/view.sh') }}-
+
+      - name: Tools
+        run: |
+          (cd bench && bun install --frozen-lockfile)
+          (cd tried && bun install --frozen-lockfile)
+          rustup target add aarch64-apple-ios-sim
+          command -v xcodegen || brew install --quiet xcodegen
+
+      - name: Build
+        timeout-minutes: 45
+        working-directory: tried/apps/iphone
+        # The app's own tests ask for what only a Debug build has, and this is a Release one, as it ships.
+        # Signed to run here, so it can keep its pairing in the Keychain. No film of it: that took the
+        # runner's memory from the app.
+        run: |
+          cp ../../../bench/apps/iphone/HandsTests/SlowLinkTests.swift HandsTests/
+          sed -i '' 's/testTargets: .*/testTargets: [HandsTests]/' project.yml
+          xcodegen -q
+          sed -i '' 's/<TestAction/<TestAction preferredScreenCaptureFormat = "screenshots" systemAttachmentLifetime = "keepNever"/' \
+            Switchboard.xcodeproj/xcshareddata/xcschemes/Switchboard.xcscheme
+          xcodebuild build-for-testing -project Switchboard.xcodeproj -scheme Switchboard -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/derived" \
+            ARCHS=arm64 ENABLE_TESTABILITY=YES > "$RUNNER_TEMP/build.log" 2>&1 ||
+            { grep -E 'error:|ERROR|failed' "$RUNNER_TEMP/build.log" | tail -40; exit 1; }
+
+      - name: Try it
+        run: |
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | test("^iPhone [0-9]+$"))] | last.udid')
+          xcrun simctl boot "$phone"
+          xcrun simctl bootstatus "$phone" -b > /dev/null
+          xcrun simctl status_bar "$phone" override --time 9:41 --dataNetwork lte --wifiMode failed --cellularMode active --cellularBars 1
+          # Launched once before it's timed: the first after a simulator's boot is its slowest.
+          xcrun simctl install "$phone" "$RUNNER_TEMP/derived/Build/Products/Release-iphonesimulator/Switchboard.app"
+          xcrun simctl launch "$phone" dev.local.switchboard.phone
+          bun bench/scripts/slow-link-bench.ts "$PWD/tried" "$phone" dev.local.switchboard.phone "$PWD/out" -- \
+            xcodebuild test-without-building -project tried/apps/iphone/Switchboard.xcodeproj -scheme Switchboard \
+            -configuration Release -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/derived" \
+            -parallel-testing-enabled NO -only-testing:HandsTests/SlowLinkTests -resultBundlePath "$RUNNER_TEMP/test.xcresult"
+
+      - name: What it looked like
+        if: always()
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/test.xcresult" --output-path out/pictures
+          grep -E 'error:|passed|failed' out/test.log | tail -40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slow-link
+          path: out
+          retention-days: 7

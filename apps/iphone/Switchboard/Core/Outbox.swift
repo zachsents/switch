@@ -36,6 +36,9 @@ final class Outbox {
     var time: Double?
     /// What its bubble shows: a message posted from a box has one (its space).
     var view: JSON?
+
+    /// How the app ran, told by itself (Perf.swift): tens of KB that nobody waits for.
+    var isReport: Bool { kind == .emit && name == "client.perf" }
   }
 
   /// What's in a box and not sent.
@@ -93,6 +96,9 @@ final class Outbox {
   private(set) var retaken: [String: Int] = [:]
   /// Told when the core took a message with a bubble, and its seq.
   @ObservationIgnored var landed: (Entry, Int) -> Void = { _, _ in }
+  /// The link has nothing better to carry than the app's own reports: they go while it's so, one at a
+  /// time, behind all else.
+  @ObservationIgnored var idle = false { didSet { if idle { flush() } } }
 
   private init() {
     let data = try? Data(contentsOf: Self.file)
@@ -306,6 +312,7 @@ final class Outbox {
     guard let sync else { return }
     let now = Date().timeIntervalSince1970 * 1000
     for e in here.entries where !sending.contains(e.id) && e.rejected == nil {
+      if e.isReport, !idle || !sending.isEmpty { continue }
       if let due = e.due, due > now {
         timers[e.id]?.cancel()
         timers[e.id] = Task { [weak self] in
@@ -427,6 +434,7 @@ final class Outbox {
       Blobs.sent(f.id)
     }
     save()
+    if idle { flush() }
   }
 
   private func save() {

@@ -11,8 +11,8 @@ struct AskSheet: View {
 
   let phone: Phone
   let id: String
-  /// Opened on an open ask.
-  @State private var wasOpen: Bool?
+  /// It has shown an open ask.
+  @State private var wasOpen = false
 
   private var item: ActionItem? { phone.brain.actions[id] }
   private var closed: ActionItem? { phone.brain.closedActions.first { $0.id == id } }
@@ -21,15 +21,18 @@ struct AskSheet: View {
     Group {
       if let item {
         AskCard(phone: phone, item: item) { phone.asking = nil }
-      } else if wasOpen != true, let closed {
+      } else if !wasOpen, let closed {
         DecidedCard(phone: phone, item: closed)
+      } else if !wasOpen, !phone.current {
+        // Raised since the phone was last up to date (a notification's): on its way.
+        ProgressView().tint(SIS.ink)
       } else {
         Color.clear.onAppear { phone.asking = nil }
       }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: item == nil && closed == nil ? .center : .top)
     .background(SIS.paper)
-    .onAppear { wasOpen = item != nil }
+    .onChange(of: item != nil, initial: true) { _, open in if open { wasOpen = true } }
   }
 }
 

@@ -89,9 +89,10 @@ extension Brain {
   }
 
   /// When the space's chat turn answering the user started, while it works: the chat shows it
-  /// typing until its reply lands. A turn with none of their words in it isn't answering them.
+  /// typing until its reply lands. A turn with none of their words in it isn't answering them; one
+  /// that ran when the app last did may have ended since.
   func typingSince(_ id: String) -> Double? {
-    guard let t = threadHead("space:\(id)"), t.status == "running", !t.woken else { return nil }
+    guard current, let t = threadHead("space:\(id)"), t.status == "running", !t.woken else { return nil }
     return t.since
   }
 

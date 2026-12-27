@@ -32,67 +32,161 @@ enum Wakeup {
   case offline
 }
 
-/// The brain's sync socket (packages/brain/src/sync.ts): a snapshot of its projections on a cold
-/// start, the log since a cursor after that, live events, and commands back on the same socket.
+/// What was missed while it was away: the events to fold in, then how each thread that did anything
+/// stands now, the jobs under way, and every type of event there was.
+nonisolated struct Missed: Sendable {
+  let seq: Int
+  let events: [StoredEvent]
+  let threads: [ThreadRow]
+  let jobs: [String: [BackgroundJob]]
+  let types: Set<String>
+  /// What was held is from a previous core, which may have shown it otherwise.
+  let stale: Bool
+
+  init(_ m: JSON) {
+    seq = Int(m["seq"].number ?? 0)
+    events = m["events"].array.compactMap(StoredEvent.init)
+    threads = m["state"]["threads"].array.compactMap(ThreadRow.init)
+    jobs = BackgroundJob.groups(m["state"])
+    types = Set(m["types"].array.map(\.str))
+    stale = m["stale"].bool == true
+  }
+}
+
+/// The brain's sync socket (packages/brain/src/sync.ts), as a phone that may be on one bar of LTE
+/// takes it (`view=light`, packages/core/src/light.ts): what came after what it holds, then live
+/// events, and commands back on the same socket. A snapshot comes when it holds nothing to go on
+/// from, or asks for one.
 ///
 /// It keeps itself up the way T3 Code's reconnect supervisor does (client-runtime's
-/// connection/supervisor.ts): jittered exponential backoff from 1 s to 5 min, reset after 30 s
-/// connected; a quick retry after losing a live session; a 15 s limit to connect; and on a wakeup
-/// (back in front, a network change) a probe of the live socket instead of a new one, replaced if it
-/// stays silent while the host answers a fresh request, or at once after a long suspension.
+/// connection/supervisor.ts): jittered exponential backoff, reset after 30 s connected; a quick retry
+/// after losing a live session; a 15 s limit to connect; and on a wakeup (back in front, a network
+/// change) the live socket is asked if it's there with a new one dialed beside it, whichever answers
+/// first being the one used. In front it's asked too when it's been quiet, or leaves something sent
+/// unanswered: nothing tells of a network that's gone. A slow one isn't quiet: what's long comes in
+/// pieces.
 @MainActor
 final class Sync: NSObject, URLSessionWebSocketDelegate {
   enum Link: Equatable { case connecting, open, down }
 
   var onSnapshot: (Int, Snapshot) -> Void = { _, _ in }
   var onEvents: ([StoredEvent]) -> Void = { _ in }
+  var onMissed: (Missed) -> Void = { _ in }
+  /// What's held is the core's latest: after a snapshot, what was missed, or a wakeup that missed nothing.
+  var onCurrent: () -> Void = {}
+  /// It may not be any more: the socket's gone.
+  var onLost: () -> Void = {}
   var onLink: (Link) -> Void = { _ in }
   /// The core said this phone's token is no good (revoked), and kept saying so: pair again.
   var onUnauthorized: () -> Void = {}
+  /// The space on screen: a snapshot has more of its chat.
+  var front: () -> String = { HOME }
 
   let credential: Credential
   let source: String
 
-  private static let retryBase = 1_000.0
-  private static let retryMax = 300_000.0
+  private static let retryBase = 1.0
+  /// Someone's looking at it, and a dial is a few hundred bytes.
+  private static let retryMax = 5.0
   private static let lossRetry = 0.25
   private static let backoffResetAfter = 30.0
   private static let establishment = 15.0
-  /// How long a drop may last before it shows.
-  private static let downAfter = 2.0
-  private static let probeTimeout = 15.0
-  private static let quickProbe = 3.0
-  private static let longResumeProbe = 1.5
-  private static let silentCheckAfter = 0.5
-  private static let remoteSilentAfter = 2.5
+  /// How long a drop may last before it shows, and how long the core may take to answer.
+  private static let dropShows = 2.0
+  private static let silenceShows = 5.0
+  /// How long a live socket has to answer before a new one is dialed beside it: none after a long
+  /// time away, which iOS takes sockets in without a word.
+  private static let shortPatience = 0.5
+  private static let quietPatience = 2.0
+  /// Doubled at most this often, for sockets that keep going quiet soon after they open.
+  private static let hushedMost = 5
+  /// In front, it's asked after this long without a word, or this long with something unanswered.
+  private static let quiet = 10.0
+  private static let unanswered = 2.0
+  /// A dial begun longer ago than this is begun again on a wakeup: it may have gone out on a network
+  /// that's gone.
+  private static let oldDial = 1.0
+  /// A snapshot that replaces what's held waits this long, and until nothing sent is unanswered.
+  private static let calm = 1.0
+
+  /// A socket asked if it's there.
+  private struct Asked {
+    let at: Date
+    /// Only its answer counts: what it had said before the app was suspended comes in on waking too.
+    let sure: Bool
+  }
+
+  /// One dial, and the socket that came of it.
+  private final class Socket {
+    let task: URLSessionWebSocketTask
+    let dialed = Date()
+    var opened: Date?
+    /// When it last said anything.
+    var heard = Date()
+    /// Being asked if it's there.
+    var asked: Asked?
+    /// What was written to it, by id.
+    var written: Set<String> = []
+    var limit: Task<Void, Never>?
+    /// The pieces of a long message so far (the core's `inPieces`).
+    private var pieces = Data()
+
+    init(_ task: URLSessionWebSocketTask) { self.task = task }
+
+    /// It's been up a while.
+    var settled: Bool { opened.map { Date().timeIntervalSince($0) >= Sync.backoffResetAfter } ?? false }
+
+    func close() {
+      limit?.cancel()
+      task.cancel(with: .goingAway, reason: nil)
+    }
+
+    /// The message a frame is, or ends; none while there's more of it to come.
+    func whole(_ frame: Data) -> Data? {
+      switch frame.first {
+      case UInt8(ascii: "+"):
+        pieces += frame.dropFirst()
+        return nil
+      case UInt8(ascii: "="):
+        defer { pieces = Data() }
+        return pieces + frame.dropFirst()
+      default: return frame
+      }
+    }
+  }
 
   private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
-  private var task: URLSessionWebSocketTask?
-  /// Each socket's number: what a stale socket's callbacks are told apart by.
-  private var generation = 0
-  private var opened: Date?
-  private var lastFrame = Date.distantPast
-  private var cursor: Int?
+  private var socket: Socket?
+  /// An open one that hasn't answered, while another is dialed: used again should it answer first.
+  private var doubted: Socket?
+  /// How far the log has been read, in what's held.
+  private(set) var cursor: Int?
+  /// What's held is from a previous core or build of the app: replaced once nothing waits.
+  private(set) var stale = false
+  private var refreshing: Task<Void, Never>?
   private var failures = 0
+  /// How many in a row went quiet before they'd settled: a slow link, which starting again only makes
+  /// slower.
+  private var hushed = 0
+  /// The times it was asked whether what's held is the core's latest.
+  private var asks = 0
   /// Since when it's failed to come up, and the last word on why: down past a few minutes is a
   /// failure reported (Crashes.swift), not a blip.
   private var downSince: Date?
   private var lastFailure = ""
   private var retry: Task<Void, Never>?
-  private var establishing: Task<Void, Never>?
-  private var down: Task<Void, Never>?
-  private var probing = false
-  /// Probes made, and the latest whose ping came back: a probe's answer, kept where both its tasks see it.
-  private var probes = 0
-  private var answered = 0
+  /// When the core shows as out of reach, unless it's heard from.
+  private var down: (at: Date, timer: Task<Void, Never>)?
+  private var minding: Task<Void, Never>?
   private var watched: [String] = []
-  private var waiting: [String: (message: JSON, done: CheckedContinuation<JSON, Error>)] = [:]
+  private var waiting: [String: (message: JSON, since: Date, done: CheckedContinuation<JSON, Error>)] = [:]
   private var order: [String] = []
   private let path = NWPathMonitor()
-  private var lastPath: NWPath.Status?
+  private var lastPath: NWPath?
   private var observers: [NSObjectProtocol] = []
   private(set) var link: Link = .connecting
 
+  private var started = false
   private var stopped = false
   /// A 401 being checked before it unpairs.
   private var doubting = false
@@ -155,26 +249,28 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   /// Done with this socket for good (unpaired): what's waiting fails with `Stopped`.
   func stop() {
     stopped = true
-    generation += 1
     path.cancel()
     for o in observers { NotificationCenter.default.removeObserver(o) }
     observers = []
-    retry?.cancel()
-    establishing?.cancel()
-    down?.cancel()
-    task?.cancel(with: .goingAway, reason: nil)
-    task = nil
+    for t in [retry, down?.timer, minding, refreshing] { t?.cancel() }
+    socket?.close()
+    doubted?.close()
+    (socket, doubted) = (nil, nil)
     let all = waiting.values
     waiting = [:]
     order = []
     for w in all { w.done.resume(throwing: Stopped()) }
   }
 
-  func start() {
+  /// Dials, to go on from what the last run held: read through `cursor`, `stale` if it's to be replaced.
+  func start(from cursor: Int? = nil, stale: Bool = false) {
+    guard !stopped, !started else { return }
+    started = true
+    (self.cursor, self.stale) = (cursor, stale)
     path.pathUpdateHandler = { [weak self] p in
       Task { @MainActor in
         Net.shared.path(p)
-        self?.pathChanged(p.status)
+        self?.pathChanged(p)
       }
     }
     path.start(queue: .main)
@@ -188,13 +284,17 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     open()
   }
 
-  private func pathChanged(_ status: NWPath.Status) {
-    defer { lastPath = status }
+  private func pathChanged(_ now: NWPath) {
+    let was = lastPath
+    lastPath = now
     // No satisfied path: the phone is what's out of reach, so the stretch starts over.
-    if status != .satisfied { downSince = nil }
-    guard let lastPath, lastPath != status || status == .satisfied else { return }
-    wake(status == .satisfied ? .networkChanged : .offline)
+    if now.status != .satisfied { downSince = nil }
+    // Told again with nothing new in it, which iOS does now and then: no change.
+    guard let was, was != now, was.status == .satisfied || now.status == .satisfied else { return }
+    wake(now.status == .satisfied ? .networkChanged : .offline)
   }
+
+  // MARK: Whether the core's in reach, as it shows
 
   private func setLink(_ l: Link) {
     guard l != link else { return }
@@ -202,172 +302,238 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     onLink(l)
   }
 
+  /// Unless it's heard from by then, the core is out of reach.
+  private func expect(within seconds: Double) {
+    let at = Date(timeIntervalSinceNow: seconds)
+    guard link != .down, down.map({ $0.at > at }) ?? true else { return }
+    down?.timer.cancel()
+    let timer = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(seconds))
+      // Run out while the app was behind, it says nothing of now: the wakeup asks again.
+      guard let self, !Task.isCancelled else { return }
+      self.down = nil
+      if UIApplication.shared.applicationState != .background { self.setLink(.down) }
+    }
+    down = (at, timer)
+  }
+
+  private func forgive() {
+    down?.timer.cancel()
+    down = nil
+  }
+
+  private func reached() {
+    forgive()
+    setLink(.open)
+  }
+
   // MARK: The socket
 
-  private func open() {
-    retry?.cancel()
-    retry = nil
-    generation += 1
-    let gen = generation
-    task?.cancel(with: .goingAway, reason: nil)
-    guard !stopped else { return }
+  private func dial() -> Socket {
     var c = URLComponents(url: credential.core, resolvingAgainstBaseURL: false)!
     c.scheme = c.scheme == "https" ? "wss" : "ws"
     c.path = "/"
-    var query = [URLQueryItem(name: "source", value: source)]
+    var query = [
+      URLQueryItem(name: "source", value: source), URLQueryItem(name: "view", value: "light"), URLQueryItem(name: "front", value: front()),
+    ]
     if let cursor { query.append(URLQueryItem(name: "since", value: String(cursor))) }
     c.queryItems = query
     var request = URLRequest(url: c.url!)
     request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
     let t = session.webSocketTask(with: request)
     t.maximumMessageSize = 64 << 20
-    task = t
-    opened = nil
-    if link != .down { setLink(.connecting) }
+    let s = Socket(t)
     t.resume()
     Net.shared.dialed()
-    receive(t, gen)
-    establishing?.cancel()
-    establishing = Task { [weak self] in
+    receive(s)
+    s.limit = Task { [weak self] in
       try? await Task.sleep(for: .seconds(Self.establishment))
-      guard let self, !Task.isCancelled, self.generation == gen, self.opened == nil else { return }
-      self.lost(gen, failed: true)
+      guard !Task.isCancelled, s.opened == nil else { return }
+      self?.lost(s)
     }
+    return s
   }
+
+  private func open() {
+    retry?.cancel()
+    retry = nil
+    socket?.close()
+    socket = nil
+    guard !stopped else { return }
+    if link != .down { setLink(.connecting) }
+    expect(within: Self.silenceShows)
+    socket = dial()
+  }
+
+  /// Whether what a socket says still counts.
+  private func uses(_ s: Socket) -> Bool { !stopped && (s === socket || s === doubted) }
 
   nonisolated func urlSession(
     _ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?
   ) {
-    MainActor.assumeIsolated { self.didOpen(webSocketTask) }
+    MainActor.assumeIsolated { if let s = self.socket, s.task === webSocketTask { self.didOpen(s) } }
   }
 
   nonisolated func urlSession(
     _ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
     reason: Data?
   ) {
-    MainActor.assumeIsolated {
-      guard webSocketTask === self.task else { return }
-      self.lost(self.generation, failed: self.opened == nil)
-    }
+    MainActor.assumeIsolated { for s in [self.socket, self.doubted] { if let s, s.task === webSocketTask { self.lost(s) } } }
   }
 
-  private func didOpen(_ t: URLSessionWebSocketTask) {
-    guard t === task else { return }
-    opened = Date()
-    lastFrame = Date()
+  /// The one dialed is open: one that never answered is done with.
+  private func didOpen(_ s: Socket) {
+    s.opened = Date()
+    s.heard = Date()
+    s.limit?.cancel()
+    hushed = doubted?.settled == false ? min(hushed + 1, Self.hushedMost) : 0
+    doubted?.close()
+    doubted = nil
     Net.shared.connected()
     downSince = nil
     lastFailure = ""
-    establishing?.cancel()
-    down?.cancel()
-    setLink(.open)
-    if !watched.isEmpty { write(["type": "watch", "types": .array(watched.map(JSON.string))]) }
-    for id in order {
-      if let w = waiting[id] { write(w.message) }
-    }
+    reached()
+    tell(s)
   }
 
-  private func receive(_ t: URLSessionWebSocketTask, _ gen: Int) {
-    t.receive { [weak self] result in
+  /// What's watched, and what waits, told to a socket that hasn't been.
+  private func tell(_ s: Socket) {
+    if !watched.isEmpty { write(["type": "watch", "types": .array(watched.map(JSON.string))], as: "watch", to: s) }
+    for id in order { if let w = waiting[id] { write(w.message, as: id, to: s) } }
+    mind()
+  }
+
+  private func receive(_ s: Socket) {
+    s.task.receive { [weak self] result in
       Task { @MainActor in
-        guard let self, self.generation == gen else { return }
+        guard let self, self.uses(s) else { return }
         switch result {
         case .failure(let error):
           self.lastFailure = error.localizedDescription
           // Refused at the upgrade: the token may have been revoked. Retried meanwhile.
-          if (t.response as? HTTPURLResponse)?.statusCode == 401 { self.unauthorized() }
-          self.lost(gen, failed: self.opened == nil)
+          if (s.task.response as? HTTPURLResponse)?.statusCode == 401 { self.unauthorized() }
+          self.lost(s)
         case .success(let message):
-          self.lastFrame = Date()
-          Net.shared.heard(Self.bytes(message))
-          // Read off the main thread (a snapshot runs to megabytes), then handled here in order:
-          // the next frame is asked for only once this one is in.
-          let read = await Self.read(message)
-          guard self.generation == gen else { return }
-          if let read {
-            self.handle(read)
-          } else {
-            Crashes.shared.failed("frame", "A frame from the core didn't read", "\(Self.bytes(message)) bytes")
+          let frame = Self.data(message)
+          s.heard = Date()
+          Net.shared.heard(frame.count)
+          if let whole = s.whole(frame) {
+            // Read off the main thread, then handled here in order: the next frame is asked for only
+            // once this one is in.
+            let read = await Self.read(whole)
+            guard self.uses(s) else { return }
+            if let read {
+              self.handle(read)
+            } else {
+              Crashes.shared.failed("frame", "A frame from the core didn't read", "\(whole.count) bytes")
+            }
           }
-          self.receive(t, gen)
+          if s.asked?.sure == false { self.answered(s) }
+          // Heard from, whatever the phone says of its network.
+          if s.asked == nil, self.link == .down || self.down != nil { self.reached() }
+          self.receive(s)
         }
       }
     }
   }
 
-  /// A frame as the socket gave it, read: its JSON, and a snapshot's state made into the brain's
-  /// values, all off the main thread.
+  /// A frame's bytes, as they were before the socket compressed them.
+  private static func data(_ message: URLSessionWebSocketTask.Message) -> Data {
+    switch message {
+    case .string(let text): Data(text.utf8)
+    case .data(let data): data
+    @unknown default: Data()
+    }
+  }
+
+  /// A message read: its JSON made into the brain's values, all off the main thread.
   enum Read: Sendable {
     case snapshot(Int, Snapshot)
     case events([StoredEvent])
+    case missed(Missed)
     case other(JSON)
   }
 
-  @concurrent nonisolated private static func read(_ message: URLSessionWebSocketTask.Message) async -> Read? {
-    let parsed: JSON?
-    switch message {
-    case .string(let text): parsed = JSON.parse(text)
-    case .data(let data): parsed = JSON.parse(data)
-    @unknown default: parsed = nil
-    }
-    guard let m = parsed else { return nil }
-    switch m["type"].str {
-    case "snapshot": return .snapshot(Int(m["seq"].number ?? 0), Snapshot(m["state"]))
-    case "events": return .events(m["events"].array.compactMap(StoredEvent.init))
-    default: return .other(m)
+  @concurrent nonisolated private static func read(_ message: Data) async -> Read? {
+    guard let m = JSON.parse(message) else { return nil }
+    return switch m["type"].str {
+    case "snapshot": .snapshot(Int(m["seq"].number ?? 0), Snapshot(m["state"]))
+    case "events": .events(m["events"].array.compactMap(StoredEvent.init))
+    case "current": .missed(Missed(m))
+    default: .other(m)
     }
   }
 
   private func handle(_ read: Read) {
-    let m: JSON
     switch read {
     case .snapshot(let seq, let state):
       cursor = seq
+      stale = false
       onSnapshot(seq, state)
-      return
+      onCurrent()
     case .events(let events):
-      let fresh = events.filter { $0.seq > (cursor ?? 0) }
-      guard let last = fresh.last else { return }
-      cursor = last.seq
-      onEvents(fresh)
-      return
-    case .other(let other): m = other
-    }
-    switch m["type"].str {
-    case "receipt", "rejected", "page":
+      take(events)
+    case .missed(let missed):
+      take(missed.events)
+      cursor = max(cursor ?? 0, missed.seq)
+      if missed.stale { stale = true }
+      onMissed(missed)
+      onCurrent()
+      refreshSoon()
+    case .other(let m):
       let id = m["id"].str
-      guard let w = waiting.removeValue(forKey: id) else { return }
+      guard ["receipt", "rejected", "page"].contains(m["type"].str), let w = waiting.removeValue(forKey: id) else { return }
       order.removeAll { $0 == id }
+      for s in live { s.written.remove(id) }
       if m["type"].str != "rejected" {
         w.done.resume(returning: m)
       } else {
         w.done.resume(throwing: Rejected(reason: m["reason"].str))
       }
-    default:
-      break
+      refresh()
     }
   }
 
-  /// A frame's size, as it was before the socket compressed it.
-  private static func bytes(_ message: URLSessionWebSocketTask.Message) -> Int {
-    switch message {
-    case .string(let text): text.utf8.count
-    case .data(let data): data.count
-    @unknown default: 0
+  private func take(_ events: [StoredEvent]) {
+    let fresh = events.filter { $0.seq > (cursor ?? 0) }
+    guard let last = fresh.last else { return }
+    cursor = last.seq
+    onEvents(fresh)
+  }
+
+  /// What's held is replaced a moment from now: what's on screen, and what was said there, goes first.
+  private func refreshSoon() {
+    refreshing?.cancel()
+    refreshing = nil
+    guard stale else { return }
+    refreshing = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(Self.calm))
+      guard let self, !Task.isCancelled else { return }
+      self.refreshing = nil
+      self.refresh()
     }
   }
 
-  /// The socket is gone: show it after a moment, and try again on the supervisor's schedule.
-  private func lost(_ gen: Int, failed: Bool) {
-    guard gen == generation, retry == nil, !stopped else { return }
-    let lived = opened.map { Date().timeIntervalSince($0) } ?? 0
-    let wasOpen = opened != nil
+  /// Asks for a snapshot in place of what's held from before, once nothing else waits on the socket.
+  private func refresh() {
+    guard stale, refreshing == nil, waiting.isEmpty, let s = socket, s.opened != nil else { return }
+    write(["type": "refresh", "front": .string(front())], as: "refresh", to: s)
+  }
+
+  /// A socket is gone, or never came: the next is dialed on the supervisor's schedule.
+  private func lost(_ s: Socket) {
+    guard uses(s) else { return }
+    s.close()
+    // Another's being dialed in its place already.
+    if s === doubted { return doubted = nil }
+    socket = nil
+    let failed = s.opened == nil
     if failed {
       let since = downSince ?? Date()
       downSince = since
-      let status = (task?.response as? HTTPURLResponse)?.statusCode
+      let status = (s.task.response as? HTTPURLResponse)?.statusCode
       let down = Int(Date().timeIntervalSince(since))
-      let reachable = lastPath == .satisfied && UIApplication.shared.applicationState == .active
+      let reachable = lastPath?.status == .satisfied && UIApplication.shared.applicationState == .active
       if !reachable { downSince = nil }
       if down > 180, reachable {
         Crashes.shared.failed(
@@ -375,92 +541,115 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
           "down \(down) s, \(failures) tries\(status.map { ", status \($0)" } ?? "")")
       }
     }
-    task?.cancel(with: .goingAway, reason: nil)
-    task = nil
-    opened = nil
     Net.shared.lost()
-    establishing?.cancel()
-    if lived >= Self.backoffResetAfter { failures = 0 }
+    onLost()
+    confirm()
+    if s.settled { failures = 0 }
     let delay: Double
-    if wasOpen && !failed {
-      delay = Self.lossRetry
-    } else {
+    if failed {
       let ceiling = min(Self.retryMax, Self.retryBase * pow(2, Double(failures + 1)))
-      delay = (ceiling / 2 + ceiling / 2 * Double.random(in: 0...1)) / 1000
+      delay = ceiling / 2 + ceiling / 2 * Double.random(in: 0...1)
       failures += 1
+    } else {
+      delay = Self.lossRetry
     }
-    down?.cancel()
-    down = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(Self.downAfter))
-      guard let self, !Task.isCancelled, self.opened == nil else { return }
-      self.setLink(.down)
-    }
+    if doubted == nil { expect(within: Self.dropShows) }
     retry = Task { [weak self] in
       try? await Task.sleep(for: .seconds(delay))
       guard let self, !Task.isCancelled else { return }
-      self.retry = nil
       self.open()
     }
   }
 
-  // MARK: Wakeups
+  // MARK: Whether it's still there
 
-  /// Back in front or a network change: retry now if waiting, else probe the live socket.
+  /// Back in front or a network change: dials now if there's no socket, else asks the one there is.
   func wake(_ reason: Wakeup) {
-    if reason != .offline { failures = 0 }
-    guard let t = task, opened != nil else {
-      if reason != .offline { open() }
-      return
+    guard started, !stopped else { return }
+    if reason == .offline { return expect(within: Self.dropShows) }
+    (failures, hushed) = (0, 0)
+    // What was expected before then is no word on now.
+    forgive()
+    if reason == .activeLong {
+      // In doubt before then, it isn't worth asking again.
+      doubted?.close()
+      doubted = nil
     }
-    guard !probing else { return }
-    let timeout: Double =
-      switch reason {
-      case .activeLong: Self.longResumeProbe
-      case .offline: Self.quickProbe
-      case .activeProbe, .networkChanged: Self.probeTimeout
-      }
-    probe(t, generation, timeout: timeout, long: reason == .activeLong)
+    if let s = socket, s.opened != nil {
+      ask(s, sure: reason != .activeProbe, patience: reason == .activeLong ? 0 : Self.shortPatience)
+    } else if let s = socket, Date().timeIntervalSince(s.dialed) <= Self.oldDial {
+      expect(within: Self.silenceShows)
+    } else {
+      open()
+    }
+    confirm()
   }
 
-  private func probe(_ t: URLSessionWebSocketTask, _ gen: Int, timeout: Double, long: Bool) {
-    probing = true
-    let started = Date()
-    probes += 1
-    let probe = probes
-    // URLSession can call a ping's handler more than once (a pong, then an error as the socket
-    // closes), so its answer is kept on Sync, never through a one-shot continuation.
-    t.sendPing { [weak self] error in
+  /// What's held may not be the core's latest any more. One dialed says it is as it opens; one that's
+  /// open, or was and hasn't answered yet, is asked for nothing: by its answer, all it had said is in.
+  private func confirm() {
+    guard !live.isEmpty else { return }
+    asks += 1
+    let this = asks
+    Task { if (try? await page("entries", ["thread": "", "seqs": []])) != nil, asks == this { onCurrent() } }
+  }
+
+  /// Asks a socket if it's there: with no answer in `patience`, another is dialed beside it, and
+  /// whichever's heard from first is used.
+  private func ask(_ s: Socket, sure: Bool, patience: Double) {
+    let at = Date()
+    s.asked = Asked(at: at, sure: sure)
+    // URLSession can call a ping's handler more than once: a pong, then an error as the socket closes.
+    s.task.sendPing { [weak self] error in
       Task { @MainActor in
-        guard let self else { return }
-        self.answered = max(self.answered, probe)
-        guard self.generation == gen else { return }
-        if error != nil { self.lost(gen, failed: false) } else { Net.shared.answered() }
+        guard let self, self.uses(s) else { return }
+        if error != nil { self.lost(s) } else if s.asked?.at == at { self.answered(s) }
       }
     }
+    expect(within: Self.silenceShows)
     Task { [weak self] in
-      // A ping still unanswered: ask the host with a fresh request. If it answers while the
-      // socket stays silent, the socket is dead, as when iOS kills a suspended one without a close.
-      try? await Task.sleep(for: .seconds(Self.silentCheckAfter))
-      guard let self, self.answered < probe, self.generation == gen else { self?.probing = false; return }
-      let hostAnswers = await self.hostAnswers()
-      let silentFor = long ? 0 : Self.remoteSilentAfter
-      while self.answered < probe && self.generation == gen {
-        let waited = Date().timeIntervalSince(started)
-        let silent = Date().timeIntervalSince(self.lastFrame)
-        if (hostAnswers && silent >= silentFor && waited >= silentFor) || waited >= timeout { break }
-        try? await Task.sleep(for: .milliseconds(100))
-      }
-      self.probing = false
-      if self.answered < probe && self.generation == gen {
-        self.lost(gen, failed: false)
-      }
+      if patience > 0 { try? await Task.sleep(for: .seconds(patience)) }
+      guard let self, self.socket === s, s.asked?.at == at else { return }
+      self.doubted = s
+      self.socket = self.dial()
     }
   }
 
-  private func hostAnswers() async -> Bool {
-    var request = credential.request("widgets")
-    request.timeoutInterval = Self.quickProbe
-    return (try? await URLSession.shared.data(for: request)) != nil
+  /// It's there: it's the one used, and whatever was dialed in its place isn't.
+  private func answered(_ s: Socket) {
+    s.asked = nil
+    s.heard = Date()
+    if s === doubted {
+      retry?.cancel()
+      retry = nil
+      socket?.close()
+      (socket, doubted) = (s, nil)
+    }
+    reached()
+    tell(s)
+  }
+
+  /// In front, asks after the socket when it has said nothing for a while, or leaves something sent
+  /// unanswered: sleeps until either could be.
+  private func mind() {
+    minding?.cancel()
+    minding = Task { [weak self] in
+      while let self, !Task.isCancelled, let s = self.socket, s.opened != nil {
+        var due = s.heard.addingTimeInterval(Self.quiet)
+        if let since = self.order.first.flatMap({ self.waiting[$0]?.since }) {
+          due = min(due, max(since, s.heard).addingTimeInterval(Self.unanswered))
+        }
+        let left = due.timeIntervalSinceNow
+        if left > 0 {
+          try? await Task.sleep(for: .seconds(left))
+        } else if UIApplication.shared.applicationState == .background {
+          return
+        } else {
+          if s.asked == nil { self.ask(s, sure: false, patience: Self.quietPatience * (s.settled ? 1 : pow(2, Double(self.hushed)))) }
+          try? await Task.sleep(for: .seconds(Self.quietPatience))
+        }
+      }
+    }
   }
 
   // MARK: Commands
@@ -474,8 +663,13 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     var errorDescription: String? { "Unpaired" }
   }
 
-  private func write(_ message: JSON) {
-    task?.send(.string(message.text)) { _ in }
+  /// The sockets that take what's sent: one that hasn't answered may be there yet.
+  private var live: [Socket] { [doubted, socket].compactMap(\.self).filter { $0.opened != nil } }
+
+  /// Once to each socket.
+  private func write(_ message: JSON, as id: String, to s: Socket) {
+    guard s.written.insert(id).inserted else { return }
+    s.task.send(.string(message.text)) { _ in }
   }
 
   /// Sends now, or once the socket is back; a retry with the same id is a no-op in the brain.
@@ -483,9 +677,10 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     let id = message["id"].str
     return try await withCheckedThrowingContinuation { done in
       guard !stopped else { return done.resume(throwing: Stopped()) }
-      waiting[id] = (message, done)
+      waiting[id] = (message, Date(), done)
       order.append(id)
-      if opened != nil { write(message) }
+      for s in live { write(message, as: id, to: s) }
+      mind()
     }
   }
 
@@ -494,15 +689,19 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     Int(try await send(["type": "command", "id": .string(id), "command": .string(type), "payload": payload])["seq"].number ?? 0)
   }
 
-  /// Older history: one of the core view's pages (`chat`, `thread`).
+  /// What's asked for as it's opened: one of the core view's pages (`chat`, `transcript`).
   func page(_ name: String, _ args: JSON) async throws -> JSON {
     try await send(["type": "page", "id": .string(UUID().uuidString), "name": .string(name), "args": args])["value"]
   }
 
   /// Event types a widget on screen refreshes on, beyond what clients get anyway.
   func watch(_ types: [String]) {
+    guard types != watched else { return }
     watched = types
-    if opened != nil { write(["type": "watch", "types": .array(types.map(JSON.string))]) }
+    for s in live {
+      s.written.remove("watch")
+      tell(s)
+    }
   }
 
   func emit(_ event: String, _ payload: JSON, id: String = UUID().uuidString) async throws {

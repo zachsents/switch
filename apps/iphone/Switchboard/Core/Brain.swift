@@ -3,7 +3,7 @@ import Observation
 
 nonisolated let HOME = "home"
 
-nonisolated struct Space: Identifiable, Hashable {
+nonisolated struct Space: Identifiable, Hashable, Codable {
   let id: String
   var name: String
   var parent: String?
@@ -16,15 +16,15 @@ nonisolated struct Space: Identifiable, Hashable {
   /// Its cover's blob (at /blobs/<hash>), or none.
   var cover: String? = nil
 
-  struct Ink: Hashable {
+  struct Ink: Hashable, Codable {
     let day: String
     let night: String
   }
 }
 
 /// One transcript entry of a thread, in log order.
-nonisolated struct Item: Identifiable, Hashable {
-  enum Kind: String { case user, text, tool, result, steer, wake }
+nonisolated struct Item: Identifiable, Hashable, Codable {
+  enum Kind: String, Codable { case user, text, tool, result, steer, wake }
   let seq: Int
   let turn: String
   let kind: Kind
@@ -34,10 +34,12 @@ nonisolated struct Item: Identifiable, Hashable {
   var error = false
   /// A tool call's id, and the id of the call a result answers.
   var call = ""
+  /// The core cut it to what its line says: whole, it's asked for (`entries`).
+  var cut = false
   var id: Int { seq }
 }
 
-nonisolated struct ThreadRow: Identifiable, Hashable {
+nonisolated struct ThreadRow: Identifiable, Hashable, Codable {
   let id: String
   let parent: String?
   var title: String
@@ -70,9 +72,45 @@ nonisolated struct ThreadRow: Identifiable, Hashable {
   var items: [Item] = []
   /// Its transcript was paged in (it's been opened); else only the running turn's latest is held.
   var loaded = false
+  /// It was, then something was missed: what's held is drawn until it's paged in again.
+  var stale = false
+  /// The last entry held with none missed before it, while it's stale.
+  var through = 0
   var more = true
   /// Its feed's updates, newest first, once it's been opened.
   var posts: [Post] = []
+}
+
+extension ThreadRow {
+  /// As the core has it: a snapshot's row, a page's, or a turn's as it starts.
+  nonisolated init?(_ j: JSON) {
+    guard let id = j["id"].string else { return nil }
+    self.init(
+      id: id, parent: j["parent"].string, title: j["title"].str, status: j["status"].string ?? "idle",
+      turn: j["turn"].string, opened: Int(j["opened"].number ?? 0), home: j["home"].string,
+      since: j["since"].number ?? 0, result: j["result"].str, stage: j["stage"].str, effort: j["effort"].str,
+      blocked: !j["blocked"].str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      updates: j["updates"].bool == true, woken: j["woken"].bool == true, sensed: j["sensed"].bool == true,
+      suggestion: j["suggestion"].str, items: j["items"].array.compactMap(Brain.item))
+  }
+
+  /// This row with the transcript that was held of it, if it had been opened: something may have
+  /// been missed in between.
+  nonisolated func holding(_ was: ThreadRow) -> ThreadRow {
+    guard was.loaded || was.stale else { return self }
+    var (row, was) = (self, was)
+    was.lapse()
+    let last = was.items.last?.seq ?? 0
+    row.items = was.items + items.filter { $0.seq > last }
+    (row.posts, row.stale, row.through, row.more) = (was.posts, true, was.through, was.more)
+    return row
+  }
+
+  /// Something may be missed from here on: what's held of its transcript is to be paged in again.
+  nonisolated mutating func lapse() {
+    if loaded { through = items.last?.seq ?? 0 }
+    (loaded, stale) = (false, true)
+  }
 }
 
 /// A thread's standing, without its transcript: what a chat or a row shows of it.
@@ -99,7 +137,7 @@ extension ThreadRow {
 }
 
 /// An update on a task's feed: a line of what it did, with what shows it.
-nonisolated struct Post: Identifiable, Hashable {
+nonisolated struct Post: Identifiable, Hashable, Codable {
   let seq: Int
   let time: Double
   let text: String
@@ -126,7 +164,7 @@ nonisolated struct Post: Identifiable, Hashable {
   }
 }
 
-nonisolated struct Backlink: Hashable, Identifiable {
+nonisolated struct Backlink: Hashable, Identifiable, Codable {
   let id: Int
   let space: String
   let parent: Bool
@@ -145,7 +183,7 @@ nonisolated struct Backlink: Hashable, Identifiable {
 }
 
 /// A line in a space's chat: where it was said, and the other spaces it mentions.
-nonisolated struct Line: Identifiable, Hashable {
+nonisolated struct Line: Identifiable, Hashable, Codable {
   let seq: Int
   let time: Double
   /// On the agent's side: Switch's, or a peer's when `from` names it.
@@ -205,7 +243,7 @@ nonisolated struct Line: Identifiable, Hashable {
 /// stand in its text (`start`, `end`: UTF-16 offsets into it, when known), a message whole (its
 /// seq and an excerpt, never all of it), or an ask, with its title when known; each with the
 /// user's words to it (`reply`), when it has its own.
-nonisolated struct PostAnchor: Hashable {
+nonisolated struct PostAnchor: Hashable, Codable {
   var at: Int?
   var revision: Int?
   var sourceSpace: String?
@@ -219,7 +257,7 @@ nonisolated struct PostAnchor: Hashable {
   }
 }
 
-nonisolated enum Reply: Hashable {
+nonisolated enum Reply: Hashable, Codable {
   case quote(seq: Int, text: String, start: Int?, said: String, anchor: PostAnchor = PostAnchor())
   case message(seq: Int, text: String, said: String, anchor: PostAnchor = PostAnchor())
   case ask(id: String, title: String?, said: String)
@@ -329,7 +367,7 @@ nonisolated enum Reply: Hashable {
 
 /// A side's tapback on words of a line (packages/brain/src/reactions.ts): one per side per stretch of
 /// words, its text and where it starts (a UTF-16 offset into the line's text, when known).
-nonisolated struct PartReaction: Hashable {
+nonisolated struct PartReaction: Hashable, Codable {
   let agent: Bool
   let reaction: Reaction
   let text: String
@@ -350,7 +388,7 @@ nonisolated struct PartReaction: Hashable {
 
 /// A widget shown in a chat: an app's, or one the agent made (the brain's, `WidgetHost.made`), its
 /// tool called with `input` (desktop's brain/store.ts `Shown`).
-nonisolated struct Shown: Hashable {
+nonisolated struct Shown: Hashable, Codable {
   let app: String
   let name: String
   let input: JSON?
@@ -371,7 +409,7 @@ nonisolated enum Tapback: String, CaseIterable, Hashable {
 }
 
 /// A reaction: one of the tapbacks, or any one emoji (packages/brain/src/reactions.ts).
-nonisolated struct Reaction: RawRepresentable, Hashable {
+nonisolated struct Reaction: RawRepresentable, Hashable, Codable {
   let rawValue: String
 
   init?(rawValue: String) {
@@ -395,7 +433,7 @@ nonisolated struct Reaction: RawRepresentable, Hashable {
 }
 
 /// Each side's tapback on a line: one per side.
-nonisolated struct Reactions: Hashable {
+nonisolated struct Reactions: Hashable, Codable {
   var user: Reaction?
   var agent: Reaction?
 
@@ -412,13 +450,13 @@ nonisolated struct Reactions: Hashable {
   var isEmpty: Bool { user == nil && agent == nil }
 }
 
-nonisolated enum Quiet: Hashable {
+nonisolated enum Quiet: Hashable, Codable {
   case event
   /// A memory a turn learned here, and what it replaced: Undo forgets it and puts those back.
   case learned(id: String, restore: [String])
 }
 
-nonisolated struct BackgroundJob: Sendable, Equatable {
+nonisolated struct BackgroundJob: Sendable, Equatable, Codable {
   let name: String
   let since: Double
 
@@ -438,7 +476,7 @@ nonisolated struct BackgroundJob: Sendable, Equatable {
 }
 
 /// An extension's long job, as its Live Activity says: a print, a deploy.
-nonisolated struct Job: Identifiable, Hashable {
+nonisolated struct Job: Identifiable, Hashable, Codable {
   let id: String
   let space: String
   let title: String
@@ -463,7 +501,7 @@ nonisolated struct Job: Identifiable, Hashable {
 }
 
 /// A subscription the agent runs on, as `account.state` last said.
-nonisolated struct Account: Identifiable, Hashable {
+nonisolated struct Account: Identifiable, Hashable, Codable {
   let host: String
   /// What it's shown as: the email its login reports, else its provider's name.
   var label: String
@@ -475,7 +513,7 @@ nonisolated struct Account: Identifiable, Hashable {
   let windows: [Window]
   var id: String { host }
 
-  struct Window: Hashable {
+  struct Window: Hashable, Codable {
     let name: String
     let used: Double
   }
@@ -498,9 +536,13 @@ nonisolated struct Account: Identifiable, Hashable {
 }
 
 /// A space's chat as held: its latest lines, and whether older ones are left to page in.
-nonisolated struct Chat: Equatable {
+nonisolated struct Chat: Equatable, Codable {
   var lines: [Line] = []
   var more = false
+
+  /// Whether a line from `seq` is among what's held: one older than it all comes with its page, and
+  /// held before that, what's between would never be asked for.
+  func reaches(_ seq: Int) -> Bool { !more || seq > (lines.first?.seq ?? .max) }
 
   /// In seq order, once.
   mutating func insert(_ line: Line) {
@@ -541,17 +583,17 @@ extension Pending {
 /// What needs the user (autonomy's action items, packages/autonomy/src/items.ts): a task (Done), a
 /// question (options, a typed answer), an approval (drafts to edit, Approve sends `send` from the
 /// core) or a sealed one (a secret sealed on this phone to the item's one-time key).
-nonisolated struct ActionItem: Identifiable, Hashable {
-  enum Kind: String { case task, question, approval, sealed }
+nonisolated struct ActionItem: Identifiable, Hashable, Codable {
+  enum Kind: String, Codable { case task, question, approval, sealed }
 
-  struct Draft: Hashable {
+  struct Draft: Hashable, Codable {
     let name: String
     let label: String
     let text: String
   }
 
   /// A file on the card: a blob in the core's store, or a link; `option` puts it beside that option.
-  struct File: Hashable {
+  struct File: Hashable, Codable {
     let name: String
     let type: String
     let size: Double?
@@ -561,14 +603,14 @@ nonisolated struct ActionItem: Identifiable, Hashable {
   }
 
   /// A widget on the card, drawn live as a chat draws one; `option` puts it with that option.
-  struct Widget: Hashable {
+  struct Widget: Hashable, Codable {
     let shown: Shown
     let option: Int?
   }
 
   /// A closed one's answer (autonomy's `Answer`): Approve or Decline, the option picked, the words
   /// typed, each draft as approved.
-  struct Answer: Hashable {
+  struct Answer: Hashable, Codable {
     let approved: Bool?
     let choice: String?
     let text: String?
@@ -583,13 +625,13 @@ nonisolated struct ActionItem: Identifiable, Hashable {
   }
 
   /// A page that helps, opened in Safari (a passkey approval's ceremony).
-  struct Link: Hashable {
+  struct Link: Hashable, Codable {
     let label: String
     let url: URL
   }
 
   /// A key that helps, calling an app's tool from here.
-  struct Assist: Hashable {
+  struct Assist: Hashable, Codable {
     let label: String
     let app: String
     let tool: String
@@ -668,7 +710,7 @@ nonisolated struct ActionItem: Identifiable, Hashable {
 }
 
 /// "X by T, else wake."
-nonisolated struct Expectation: Identifiable, Hashable {
+nonisolated struct Expectation: Identifiable, Hashable, Codable {
   let id: String
   let space: String
   let what: String
@@ -680,7 +722,7 @@ nonisolated struct Expectation: Identifiable, Hashable {
 /// A widget placed in a space; a space's widgets keep this list's order. A widget may be placed
 /// more than once, each placement by its id (`<app>/<name>` its first, `<app>/<name>#<n>` each
 /// other) with its own input.
-nonisolated struct Placement: Hashable {
+nonisolated struct Placement: Hashable, Codable {
   let id: String
   let app: String
   let name: String
@@ -744,10 +786,10 @@ struct IssuedPass: Identifiable, Hashable {
   var id: String { serial }
 }
 
-/// The core's client view (packages/core/src/view.ts) made into the brain's values, off the main
-/// thread (Sync reads it there): it holds every thread there is, tens of thousands, and building
-/// them held the main thread for seconds at every cold start.
-nonisolated struct Snapshot: Sendable {
+/// The core's view for the phone (packages/core/src/light.ts) made into the brain's values, off the
+/// main thread (Sync reads it there): the threads at work and each space's own, and the latest of
+/// each chat. What's held is one too, to keep between runs (Last.swift).
+nonisolated struct Snapshot: Sendable, Codable {
   var spaces: [String: Space] = [HOME: Brain.homeSpace]
   var prefs: [String: JSON] = [:]
   var threads: [String: ThreadRow] = [:]
@@ -765,6 +807,8 @@ nonisolated struct Snapshot: Sendable {
   var reads: [String: Int] = [:]
   var replies: [String: Int] = [:]
 
+  init() {}
+
   init(_ state: JSON) {
     for s in state["spaces"].array {
       let id = s["id"].str
@@ -774,24 +818,14 @@ nonisolated struct Snapshot: Sendable {
         made: Int(s["made"].number ?? 0), cover: s["cover"].string)
     }
     prefs = state["prefs"].object
-    let rows = state["threads"].array
-    threads.reserveCapacity(rows.count)
-    for t in rows {
-      let id = t["id"].str
-      threads[id] = ThreadRow(
-        id: id, parent: t["parent"].string, title: t["title"].str, status: t["status"].string ?? "idle",
-        turn: t["turn"].string, opened: Int(t["opened"].number ?? 0), home: t["home"].string,
-        since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str, effort: t["effort"].str, blocked: !t["blocked"].str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-        updates: t["updates"].bool == true, woken: t["woken"].bool == true, sensed: t["sensed"].bool == true,
-        suggestion: t["suggestion"].str, items: t["items"].array.compactMap(Brain.item))
-    }
+    threads = Dictionary(state["threads"].array.compactMap(ThreadRow.init).map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
     for c in state["chats"].array {
       chats[c["space"].str] = Chat(lines: c["lines"].array.map(Brain.line), more: c["more"].bool == true)
     }
     // Mentioned lines show in the chats they mention too.
     for (id, chat) in chats {
       for line in chat.lines where line.home == id {
-        for m in line.mentions { chats[m, default: Chat()].insert(line) }
+        for m in line.mentions where chats[m]?.reaches(line.seq) == true { chats[m]?.insert(line) }
       }
     }
     for a in state["actions"].array {
@@ -851,8 +885,11 @@ final class Brain {
   /// How far the log has been read: not drawn, so not observed (it moves with every event).
   @ObservationIgnored var seq = 0
   var link: Sync.Link = .connecting
-  /// Whether the first read has landed.
+  /// Whether there's something held: what the last run held (Last.swift), or the core's first word.
   var ready = false
+  /// Whether the core has brought it up to date since the app started: until then nothing says a chat
+  /// is typing.
+  private(set) var current = false
   var spaces: [String: Space] = [HOME: Brain.homeSpace]
   /// Every thread, by id: read in a view through `thread(_:)`, which redraws it when that thread
   /// changes, never through the whole dictionary.
@@ -925,17 +962,61 @@ final class Brain {
 
   /// Nothing held: a new pairing, or none.
   func reset() {
-    applySnapshot(0, Snapshot(.null))
+    pending = [:]
+    hold(0, Snapshot())
     arrived = []
     passes = []
     link = .connecting
     ready = false
+    current = false
   }
 
   // MARK: Snapshot
 
-  /// The core's client view, replacing what was held.
+  /// What's held, to keep between runs.
+  var held: Snapshot {
+    var s = Snapshot()
+    s.spaces = spaces
+    s.prefs = prefs
+    s.threads = threads
+    s.chats = chats
+    s.actions = actions
+    s.revising = revising
+    s.closedActions = closedActions
+    s.expectations = expectations
+    s.backgroundJobs = backgroundJobs
+    s.activities = activities
+    s.extensions = extensions
+    s.accounts = accounts
+    s.widgets = widgets
+    s.warm = warm
+    s.reads = reads
+    s.replies = replies
+    return s
+  }
+
+  /// The core's view, replacing what was held. It has the threads at work and the spaces' own: one
+  /// opened before keeps what it holds of its transcript, to draw until it's paged in again.
   func applySnapshot(_ seq: Int, _ s: Snapshot) {
+    var s = s
+    for (id, was) in threads where was.loaded || was.stale {
+      if let row = s.threads[id] {
+        s.threads[id] = row.holding(was)
+      } else {
+        // Not at work any more. How it ended comes with its page.
+        var row = was
+        row.lapse()
+        row.streaming = ""
+        if row.status == "running" { row.status = "done" }
+        s.threads[id] = row
+      }
+    }
+    hold(seq, s)
+    current = true
+  }
+
+  /// These values, in place of what's held.
+  func hold(_ seq: Int, _ s: Snapshot) {
     // Each part set only when it differs: a snapshot again on coming back to the app (or on a
     // reconnect) is mostly what's held already, and setting a part redraws every view that reads
     // it, each chat on the stack laying out all its bubbles again with nothing changed.
@@ -972,12 +1053,46 @@ final class Brain {
     keep(\.reads, s.reads)
     keep(\.replies, s.replies)
     self.seq = seq
-    keep(\.pending, [:])
+    keep(\.pending, pending.filter { ($0.value.landed ?? .max) > seq })
     keep(\.ready, true)
     threadSignals.changed { key in
       changedThreads.contains(key.hasPrefix("head:") ? String(key.dropFirst(5)) : key.hasPrefix("stream:") ? String(key.dropFirst(7)) : key)
     }
     chatSignals.changed { changedChats.contains($0) }
+  }
+
+  /// All that was missed is in, through `seq`: the events that came with it (`apply`), then how each
+  /// thread that did anything stands now, in place of its steps, and every job under way.
+  func catchUp(_ seq: Int, _ rows: [ThreadRow], _ jobs: [String: [BackgroundJob]]) {
+    for row in rows { stand(threads[row.id].map(row.holding) ?? row) }
+    if backgroundJobs != jobs { backgroundJobs = jobs }
+    self.seq = max(self.seq, seq)
+    land()
+    if !ready { ready = true }
+    if !current { current = true }
+  }
+
+  /// A thread as the core has it now, in place of what was held of it.
+  private func stand(_ row: ThreadRow) {
+    let was = threads[row.id]
+    guard was != row else { return }
+    threads[row.id] = row
+    openedAt[row.opened] = row.id
+    if row.blocked != blocked.contains(row.id) {
+      if row.blocked { blocked.insert(row.id) } else { blocked.remove(row.id) }
+    }
+    let now = row.status == "running"
+    if now != running.contains(row.id) {
+      if now { running.insert(row.id) } else { running.remove(row.id) }
+    }
+    threadSignals.changed(row.id)
+    threadSignals.changed("stream:\(row.id)")
+    if was?.head != row.head { threadSignals.changed("head:\(row.id)") }
+  }
+
+  /// The messages whose lines are in by now stop being shown as sent.
+  private func land() {
+    if pending.values.contains(where: { ($0.landed ?? .max) <= seq }) { pending = pending.filter { ($0.value.landed ?? .max) > seq } }
   }
 
   nonisolated static func line(_ j: JSON) -> Line {
@@ -1018,32 +1133,62 @@ final class Brain {
     guard let kind = Item.Kind(rawValue: j["kind"].string ?? "text") else { return nil }
     return Item(
       seq: Int(j["seq"].number ?? 0), turn: j["turn"].str, kind: kind, text: kind == .result ? j["output"].str : j["text"].str,
-      name: j["name"].str, input: j["input"], error: j["error"].bool == true, call: j["id"].str)
+      name: j["name"].str, input: j["input"], error: j["error"].bool == true, call: j["id"].str, cut: j["cut"].bool == true)
   }
 
   // MARK: Pages
 
-  /// A space's chat lines before its oldest held.
-  func addChatPage(_ space: String, _ page: JSON) {
+  /// A space's chat lines before `before`, its oldest held when they were asked for. If it holds
+  /// others now (a snapshot came in between), they'd leave a hole no page fills: dropped, and asked
+  /// for again as they're scrolled to.
+  func addChatPage(_ space: String, _ page: JSON, before: Int) {
     var chat = chats[space] ?? Chat()
+    guard (chat.lines.first?.seq ?? .max) == before else { return }
     for l in page["lines"].array.map(Self.line) { chat.insert(l) }
     chat.more = page["more"].bool == true
     chats[space] = chat
     chatSignals.changed(space)
   }
 
-  /// A thread's transcript before its oldest held entry; from then on live entries add to it.
-  func addThreadPage(_ thread: String, _ page: JSON) {
-    guard var t = threads[thread] else { return }
-    let older = page["items"].array.compactMap(Self.item)
-    let oldest = t.loaded ? (t.items.first?.seq ?? .max) : .max
-    let kept = t.loaded ? t.items : t.items.filter { $0.seq > (older.last?.seq ?? 0) }
-    t.items = older.filter { $0.seq < oldest } + kept
+  /// A thread's transcript before `before`: its latest (`Int.max`), or what comes before its oldest
+  /// held entry; from then on live entries add to it. One not held comes with its row. The latest
+  /// takes the place of what's held from there on, and what's held before it stays, for whoever had
+  /// scrolled up to it, unless something was missed in between.
+  func addThreadPage(_ thread: String, _ page: JSON, before: Int) {
+    let row = ThreadRow(page["row"])
+    guard var t = threads[thread] ?? row else { return }
+    // Older than what's held now, as a chat's page.
+    if before != .max, !t.loaded || t.items.first?.seq != before { return }
+    // One that had ended when the page was read may be held as it stood before that.
+    if let row, row.status != "running", t.status != "running" {
+      var now = row
+      (now.items, now.posts, now.loaded, now.through, now.more) = (t.items, t.posts, t.loaded, t.through, t.more)
+      t = now
+    }
+    // Its steps come cut to their lines: one that was opened stays whole.
+    let whole = Dictionary(t.items.filter { !$0.cut }.map { ($0.seq, $0) }, uniquingKeysWith: { _, b in b })
+    let came = page["items"].array.compactMap(Self.item).map { whole[$0.seq] ?? $0 }
+    var earlier: [Item] = []
+    if t.loaded {
+      t.items = came.filter { $0.seq < (t.items.first?.seq ?? .max) } + t.items
+    } else {
+      let first = came.first?.seq ?? .max
+      if first <= t.through { earlier = t.items.filter { $0.seq < first } }
+      t.items = earlier + came + t.items.filter { $0.seq > (came.last?.seq ?? 0) }
+    }
+    if earlier.isEmpty { t.more = page["more"].bool == true }
     t.loaded = true
-    t.more = page["more"].bool == true
+    t.stale = false
     if page["posts"] != .null { t.posts = Post.kept(page["posts"], t.posts) }
-    threads[thread] = t
-    threadSignals.changed(thread)
+    stand(t)
+  }
+
+  /// Steps of a thread whole, in place of the ones cut to their lines.
+  func addEntries(_ thread: String, _ page: JSON) {
+    guard var t = threads[thread] else { return }
+    let whole = Dictionary(page["items"].array.compactMap(Self.item).map { ($0.seq, $0) }, uniquingKeysWith: { _, b in b })
+    for i in t.items.indices { if let item = whole[t.items[i].seq] { t.items[i] = item } }
+    stand(t)
   }
 
   // MARK: The log
@@ -1056,7 +1201,7 @@ final class Brain {
         for w in watchers { w(e) }
       }
     }
-    if pending.values.contains(where: { ($0.landed ?? .max) <= seq }) { pending = pending.filter { ($0.value.landed ?? .max) > seq } }
+    land()
     if !ready { ready = true }
   }
 
@@ -1076,6 +1221,7 @@ final class Brain {
       spaces[id] = Space(
         id: id, name: p["name"].str, parent: Self.parentOf(id, p["parent"]), about: p["about"].str,
         ephemeral: p["ephemeral"].bool == true, archived: false, ink: nil, made: e.seq)
+      chats[id] = Chat()
     case "space.inked": spaces[id]?.ink = Space.Ink(day: p["day"].str, night: p["night"].str)
     case "space.renamed": spaces[id]?.name = p["name"].str
     case "space.described": spaces[id]?.about = p["about"].str
@@ -1095,7 +1241,7 @@ final class Brain {
     case "message.posted":
       let home = p["space"].string ?? HOME
       let peer = e.source == "peer"
-      chats[home, default: Chat()].insert(
+      chats[home, default: Chat(more: true)].insert(
         Line(
           seq: e.seq, time: e.time, agent: e.source == "agent" || peer, text: p["text"].str, home: home, mentions: [],
           from: peer ? p["from"].str : nil, turn: p["turn"].string, attachments: p["attachments"].array.compactMap(Attachment.init),
@@ -1150,7 +1296,7 @@ final class Brain {
           }
           continue
         }
-        chats[space, default: Chat()].insert(
+        chats[space, default: Chat(more: true)].insert(
           Line(
             seq: Int(i["seq"].number ?? 0), time: i["time"].number ?? 0, agent: true, text: i["note"].str, home: space,
             mentions: [], quiet: .event))
@@ -1166,15 +1312,7 @@ final class Brain {
       if actions[id] != nil { actions[id]?.edits.merge(edits) { $1 } }
       if revising[id] != nil { revising[id]?.edits.merge(edits) { $1 } }
     case "item.opened", "item.revised", "item.reopened":
-      let was = actions[id] ?? revising[id]
-      var item = ActionItem(p, at: was?.at ?? e.time)
-      // The user's edits stay on the drafts a revision left as they were (autonomy's `rebased`).
-      if let was {
-        item.edits = was.edits.filter { name, _ in
-          let before = was.drafts.first { $0.name == name }?.text
-          return before != nil && item.drafts.first { $0.name == name }?.text == before
-        }
-      }
+      let item = ActionItem(p, at: e.time)
       actions[id] = item.revising ? nil : item
       revising[id] = item.revising ? item : nil
       closedActions.removeAll { $0.id == id }
@@ -1205,6 +1343,8 @@ final class Brain {
       threadSignals.changed(owner)
       threadSignals.changed("head:\(owner)")
     case "background.changed":
+      // With the threads they're of: one whose turn ended a while ago isn't held.
+      for row in p["threads"].array.compactMap(ThreadRow.init) where threads[row.id] == nil { stand(row) }
       backgroundJobs = BackgroundJob.groups(p)
     case "iphone.activity":
       activities[id] = p["phase"].str == "end" ? nil : Job(p)
@@ -1221,7 +1361,7 @@ final class Brain {
     case "memory.written", "setting.set":
       let space = p["space"].str
       guard !space.isEmpty, !p["decision"].str.isEmpty || e.type == "setting.set" else { return }
-      chats[space, default: Chat()].insert(
+      chats[space, default: Chat(more: true)].insert(
         Line(
           seq: e.seq, time: e.time, agent: true, text: p["description"].str, home: space, mentions: [],
           quiet: .learned(id: id, restore: p["replaces"].array.map(\.str))))
@@ -1281,16 +1421,22 @@ final class Brain {
     }
   }
 
-  /// An exchange went to another chat: its lines leave the old one and show in the new.
+  /// An exchange went to another chat: its lines leave the old one and show in the new, and its reply
+  /// is that one's.
   private func moved(_ p: JSON) {
     let from = p["from"].str
     let to = p["to"].str
     let seqs = Set(p["seqs"].array.compactMap { $0.number.map { Int($0) } })
     let taken = chats[from]?.lines.filter { seqs.contains($0.seq) && $0.quiet == nil } ?? []
     chats[from]?.lines.removeAll { seqs.contains($0.seq) && $0.quiet == nil }
-    for var l in taken {
+    let reply = { (lines: [Line]) in lines.last { $0.agent && $0.from == nil && $0.quiet == nil && $0.home == from }?.seq }
+    if let last = reply(taken) {
+      replies[from] = reply(chats[from]?.lines ?? [])
+      replies[to] = max(replies[to] ?? 0, last)
+    }
+    for var l in taken where chats[to]?.reaches(l.seq) == true {
       l.home = to
-      chats[to, default: Chat()].insert(l)
+      chats[to]?.insert(l)
     }
   }
 
@@ -1316,9 +1462,9 @@ final class Brain {
         chats[id]?.lines[i] = line
       } else {
         chats[id]?.lines.remove(at: i)
-        chats[home, default: Chat()].insert(line)
+        if chats[home]?.reaches(at) == true { chats[home]?.insert(line) }
       }
-      for m in mentions { chats[m, default: Chat()].insert(line) }
+      for m in mentions where chats[m]?.reaches(at) == true { chats[m]?.insert(line) }
     }
   }
 
@@ -1351,7 +1497,7 @@ final class Brain {
           chats[id]?.lines[i] = line
         }
       }
-      chats[space]?.insert(line)
+      if chats[space]?.reaches(seq) == true { chats[space]?.insert(line) }
     }
   }
 
@@ -1435,11 +1581,12 @@ final class Brain {
   /// A transcript entry lands while the thread is open, or is running (for its live step).
   private func addItem(_ e: StoredEvent, _ kind: Item.Kind, _ text: String, name: String = "", input: JSON = .null, error: Bool = false) {
     let id = e.payload["thread"].str
-    guard let t = threads[id], t.loaded || t.turn == e.payload["turn"].str else { return }
+    // One in already came with a page read after it.
+    guard let t = threads[id], t.loaded || t.turn == e.payload["turn"].str, (t.items.last?.seq ?? 0) < e.seq else { return }
     threads[id]?.items.append(
       Item(
         seq: e.seq, turn: e.payload["turn"].str, kind: kind, text: text, name: name, input: input, error: error,
-        call: e.payload["id"].str))
+        call: e.payload["id"].str, cut: e.payload["cut"].bool == true))
   }
 
   private func turn(_ e: StoredEvent) {
@@ -1453,8 +1600,13 @@ final class Brain {
       openedAt[e.seq] = t
       threads[t] = ThreadRow(
         id: t, parent: p["parent"].string, title: p["title"].str, status: "idle", turn: nil, opened: e.seq,
-        home: t.hasPrefix("space:") ? String(t.dropFirst("space:".count)) : nil, since: e.time, result: "", effort: p["permissions"]["effort"].str, loaded: true, more: false)
+        home: p["home"].string, since: e.time, result: "", effort: p["permissions"]["effort"].str, loaded: true, more: false)
     case "turn.started":
+      // One whose last turn ended a while ago isn't held: its row comes with the turn.
+      if threads[t] == nil, let row = ThreadRow(p["row"]) {
+        threads[t] = row
+        openedAt[row.opened] = t
+      }
       threads[t]?.status = "running"
       threads[t]?.turn = p["turn"].str
       threads[t]?.since = e.time
@@ -1466,8 +1618,8 @@ final class Brain {
       threads[t]?.woken = woken
       threads[t]?.sensed = woken && p["sensed"].bool == true
       threads[t]?.suggestion = ""
-      // Not open: only the latest turn is kept.
-      if threads[t]?.loaded == false { threads[t]?.items = [] }
+      // Never opened: only the latest turn is kept.
+      if threads[t]?.loaded == false, threads[t]?.stale == false { threads[t]?.items = [] }
       addItem(e, .user, p["text"].str)
     case "thread.halted":
       // Stopped with no turn running (paused, or cut to carry on): it ends as the user's Stop.
