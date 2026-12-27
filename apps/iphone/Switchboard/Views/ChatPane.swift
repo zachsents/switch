@@ -112,17 +112,21 @@ struct ChatPane: View {
     position.scrollTo(edge: .bottom)
   }
 
-  /// To the line find opened, paging older chat in until it's held.
+  /// To the line find opened, paging older chat in until it's held. One newer than any that's held is on
+  /// its way (a notification's, the app launched by it): at its end till it's in.
   private func settle(_ lines: [Brain.ChatLine]) {
     guard root == nil, let at = phone.chatAt[id], at != shown else { return }
-    following = false
     if let n = lines.firstIndex(where: { $0.line.seq == at && $0.pending == nil }) {
+      following = false
       window = max(window, lines.count - n + 4)
       shown = at
       pinned = true
       position.scrollTo(id: String(at), anchor: Self.match)
     } else if let oldest = lines.first?.line.seq, oldest > at {
+      following = false
       phone.olderChat(id)
+    } else {
+      toLatest()
     }
   }
 
@@ -252,7 +256,8 @@ struct ChatPane: View {
         try? await Task.sleep(for: .milliseconds(window == Self.first ? 450 : touched ? 50 : 60))
         if !Task.isCancelled, top != nil, !following || atBottom, window < lines.count { more(drawn, lines, by: Self.few) }
       }
-      .onChange(of: lines.count) {
+      // By its ends, not its count: fifty lines are replaced by fifty others after days away.
+      .onChange(of: [lines.first?.id, lines.last?.id]) {
         Perf.shared.lines = lines.count
         // Lines that came in after it opened (the chat itself, or a page of older ones), before
         // they're scrolled up to: read only on opening, a chat not in yet had none read ahead, and
