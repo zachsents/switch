@@ -15,7 +15,7 @@ import type { Question } from "@switch/models"
 import type { SpaceId } from "@switch/brain"
 import { Effect, Layer } from "effect"
 
-import { strings } from "./json.ts"
+import { field, jsonOf, strings } from "./json.ts"
 import {
   embedMissing,
   fts,
@@ -465,17 +465,31 @@ const glob = (pattern: string, name: string) => {
 
 const TRIGGER_MAX = 30
 
+// A script often runs from its task's directory. Don't read fragments of a generated
+// id as words ("ask" in "task-…"). Keep explicit task, path and id triggers, and still
+// show the judge the whole call. Other tools keep their usual substring matching.
+const triggerWord = (tool: string, lower: string) => {
+  if (tool !== "mcp__apps__call_tool" || field(jsonOf(lower), "name") !== "scripts_set") {
+    return (word: string) => lower.includes(word)
+  }
+  const outside = lower.replaceAll(/\btask-[a-f\d]{12}\b/gu, " ")
+  return (word: string) =>
+    word === "task" || !/^[a-z]+$/u.test(word) ? lower.includes(word) : outside.includes(word)
+}
+
 /** Live memories tied to a call of `tool` whose input (lowercased) has their words, but `skip`'s. */
 const hitsRead = defineRead(
   "autonomy/recall/hits",
-  (db, tool: string, lower: string, skip: ReadonlySet<string> | undefined) =>
-    liveMemories(db).filter(
+  (db, tool: string, lower: string, skip: ReadonlySet<string> | undefined) => {
+    const matches = triggerWord(tool, lower)
+    return liveMemories(db).filter(
       (m) =>
         m.trigger !== null &&
         skip?.has(m.id) !== true &&
         m.trigger.tools.some((t) => glob(t, tool)) &&
-        (m.trigger.words.length === 0 || m.trigger.words.some((w) => lower.includes(w))),
-    ),
+        (m.trigger.words.length === 0 || m.trigger.words.some(matches)),
+    )
+  },
 )
 
 /** Of `ids`, the nearest `k` to a vector, best first. */
