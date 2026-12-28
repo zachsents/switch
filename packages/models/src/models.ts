@@ -445,9 +445,7 @@ const make = Effect.fnUntraced(function* making(profile: Profile | Effect.Effect
           model: `${model.provider === "claude-code" ? "claude" : model.provider}:${model.id}`,
           system,
           prompt,
-          ...(model.provider === "codex" && codexEffort !== undefined
-            ? { effort: codexEffort }
-            : {}),
+          ...(codexEffort === undefined ? {} : { codexEffort }),
           ...(model.account === undefined ? {} : { account: model.account }),
         })
       }

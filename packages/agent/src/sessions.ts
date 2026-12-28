@@ -207,6 +207,8 @@ export interface SendOptions {
   readonly effort?: string
   /** Close the process when the turn ends, rather than keep it live. */
   readonly once?: boolean
+  /** Only if the one-shot completion actually runs on Codex, including overflow. */
+  readonly codexEffort?: "low"
   /** A pinned account for a one-shot completion. */
   readonly account?: string
   /** Check the actual provider and model on each pick, including subscription overflow. */
@@ -580,8 +582,7 @@ const DEFAULT_PERMISSIONS: Permissions = {
 }
 
 /** A space's chat has a message box to suggest into: Claude Code's prompt suggestions are on. */
-const suggests = (thread: ThreadId, once: ReadonlySet<string>) =>
-  thread.startsWith("space:") && !once.has(thread)
+const suggests = (thread: ThreadId, once: boolean) => thread.startsWith("space:") && !once
 
 interface Live {
   readonly thread: ThreadId
@@ -1033,10 +1034,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   const locks = new Map<string, Semaphore.Semaphore>()
   const timers = new Map<string, Fiber.Fiber<unknown>>()
   const waiters = new Map<string, Deferred.Deferred<Ended>>()
-  const once = new Set<string>()
-  const completionAccounts = new Map<string, string>()
-  const completionEligible = new Map<string, NonNullable<SendOptions["eligibleAccounts"]>>()
-  const completionOnServer = new Set<string>()
+  const once = new Map<ThreadId, SendOptions>()
   /** Waiting work they've been told of this run (each is told once, by its key, across runs too). */
   const told = new Set<number>()
   /** Since when each thread's work has found every host at a limit, until a turn of it starts. */
@@ -1281,7 +1279,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           t.permissions.tools.length === 0
             ? {}
             : { settings: yield* timed(steps, "hooks", config.settings(host.machine)) }),
-          suggest: suggests(t.thread, once),
+          suggest: suggests(t.thread, once.has(t.thread)),
         }),
       ).pipe(
         // Never answering, or stopped before it did: the adapter ends the process as it's let go.
@@ -1385,9 +1383,6 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         yield* arm(t.thread.thread, Date.now(), end.context)
       }
       once.delete(t.thread.thread)
-      completionAccounts.delete(t.thread.thread)
-      completionEligible.delete(t.thread.thread)
-      completionOnServer.delete(t.thread.thread)
       const { parent } = t.thread
       if (parent !== null && end.status !== "interrupted") {
         yield* fork(kickSoon(parent))
@@ -1878,16 +1873,16 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       ? yield* timed(steps, "folders", config.folders(t))
       : new Map<string, string>()
     const routed = yield* timed(steps, "model", selection(t.model))
-    const pinned = completionAccounts.get(t.thread)
-    const eligible = completionEligible.get(t.thread)
+    const completion = once.get(t.thread)
+    const pinned = completion?.account
     const pickFor = (s: ReturnType<typeof route>) =>
       hosts.pick(
         warmCache ? t.host : null,
         s.provider,
         new Set(folders.keys()),
         pinned ?? s.account,
-        eligible?.(s.provider, s.id),
-        completionOnServer.has(t.thread),
+        completion?.eligibleAccounts?.(s.provider, s.id),
+        completion?.onServer === true,
       )
     // Every account of its subscription at its limit: it moves to the overflow's, tier for tier,
     // rather than wait. Its next turn goes back once one has room.
@@ -1945,7 +1940,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       launch(
         t,
         host,
-        effort ?? t.permissions.effort ?? (yield* timed(steps, "effort", defaultEffort)),
+        effort ??
+          t.permissions.effort ??
+          (selected.provider === "codex" ? completion?.codexEffort : undefined) ??
+          (yield* timed(steps, "effort", defaultEffort)),
         selected,
         folders,
         steps,
@@ -2204,16 +2202,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           lock(thread).withPermit(
             Effect.suspend(() => {
               if (options.once === true) {
-                once.add(thread)
-                if (options.eligibleAccounts !== undefined) {
-                  completionEligible.set(thread, options.eligibleAccounts)
-                }
-                if (options.onServer === true) {
-                  completionOnServer.add(thread)
-                }
-                if (options.account !== undefined) {
-                  completionAccounts.set(thread, options.account)
-                }
+                once.set(thread, options)
               }
               const live = lives.get(thread)
               // A steer waits for a tool call under way to return (`steerPriority`).
@@ -2243,9 +2232,6 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
             exit._tag === "Failure"
               ? Effect.sync(() => {
                   once.delete(thread)
-                  completionAccounts.delete(thread)
-                  completionEligible.delete(thread)
-                  completionOnServer.delete(thread)
                 })
               : Effect.void,
           ),
