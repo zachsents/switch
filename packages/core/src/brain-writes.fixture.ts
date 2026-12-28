@@ -46,4 +46,22 @@ export const AddSlowly = defineCommand({
   decide: () => ({ events: [{ type: Added.type, payload: { by: 1 } }] }),
 })
 
-export const parts = { events: [Added], projections: [counter], commands: [Add, AddSlowly] }
+/** The writer signals that it has the command and cannot finish until the reader releases it.
+ * A command run inline signals that instead: waiting on its own thread would deadlock. */
+export const AddHeld = defineCommand({
+  type: "test.add-held",
+  payload: Schema.Struct({ gate: Schema.instanceOf(Int32Array) }),
+  load: (db, { gate }) => {
+    Atomics.store(gate, 0, Bun.isMainThread ? -1 : 1)
+    Atomics.notify(gate, 0)
+    Atomics.wait(gate, 0, 1)
+    return total(db)
+  },
+  decide: () => ({ events: [{ type: Added.type, payload: { by: 1 } }] }),
+})
+
+export const parts = {
+  events: [Added],
+  projections: [counter],
+  commands: [Add, AddSlowly, AddHeld],
+}

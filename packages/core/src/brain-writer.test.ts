@@ -10,7 +10,7 @@ import { Effect, Exit, Fiber, Option, Stream } from "effect"
 import { Brain, EventId } from "@switch/brain"
 import type { BrainConfig } from "@switch/brain"
 
-import { Add, Added, AddSlowly, parts } from "./brain-writes.fixture.ts"
+import { Add, Added, AddHeld, AddSlowly, parts } from "./brain-writes.fixture.ts"
 
 const dir = mkdtempSync(path.join(tmpdir(), "writer-"))
 afterAll(() => {
@@ -27,26 +27,6 @@ const config = (writer: boolean): BrainConfig => {
     path: path.join(dir, `brain-${n}.db`),
     ...parts,
     ...(writer ? { writer: { start: startWriter } } : {}),
-  }
-}
-
-/** The longest the event loop went without a 10 ms timer firing while `run` ran. */
-const heldWhile = async <A>(run: () => Promise<A>) => {
-  let last = performance.now()
-  let worst = 0
-  const timer = setInterval(() => {
-    const now = performance.now()
-    worst = Math.max(worst, now - last)
-    last = now
-  }, 10)
-  try {
-    // A tick before and after, so a run that never yields is measured too.
-    await Bun.sleep(30)
-    const value = await run()
-    await Bun.sleep(30)
-    return { value, held: worst }
-  } finally {
-    clearInterval(timer)
   }
 }
 
@@ -72,12 +52,30 @@ const total = (brain: Brain["Service"]) =>
   })
 
 test("a slow write on the writer's thread never holds this one", async () => {
-  // Here, the 600 ms write holds the event loop all of it: what the test measures is real.
-  const here = await heldWhile(async () => await withBrain(config(false), (b) => slowAdd(b, "c1")))
-  expect(here.held).toBeGreaterThan(500)
-  const there = await heldWhile(async () => await withBrain(config(true), (b) => slowAdd(b, "c1")))
-  expect(there.value.duplicate).toBe(false)
-  expect(there.held).toBeLessThan(200)
+  // Prove progress during the write itself, not the worst timer gap across startup and teardown.
+  await withBrain(config(true), (brain) =>
+    Effect.gen(function* checking() {
+      const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+      const writing = yield* Effect.forkChild(
+        brain.dispatch({ id: "c1", type: AddHeld.type, source: "test", payload: { gate } }),
+      )
+      const during = yield* Effect.promise(
+        async () => await Atomics.waitAsync(gate, 0, 0).value,
+      ).pipe(
+        Effect.andThen(total(brain)),
+        Effect.ensuring(
+          Effect.sync(() => {
+            const held = Atomics.exchange(gate, 0, 2)
+            Atomics.notify(gate, 0)
+            expect(held).toBe(1)
+          }),
+        ),
+      )
+      expect(during).toBe(0)
+      expect((yield* Fiber.join(writing)).duplicate).toBe(false)
+      expect(yield* total(brain)).toBe(1)
+    }),
+  )
 })
 
 test("commands, batches, repeats and refusals come out as they do written here", async () => {
