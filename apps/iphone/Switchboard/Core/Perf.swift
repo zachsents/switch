@@ -201,13 +201,20 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
   }
 
   private func flush() {
-    guard !batch.isEmpty else { return }
-    emit("frames", ["records": .array(batch)])
+    guard !batch.isEmpty || !sheets.isEmpty else { return }
+    emit("frames", ["records": .array(batch), "sheets": .object(sheets.mapValues { .number(Double($0)) })])
     batch = []
+    sheets = [:]
   }
 
   /// The sheet up over the page, if one is.
-  var sheet: String?
+  var sheet: String? {
+    didSet {
+      if let sheet, sheet != oldValue { sheets[sheet, default: 0] += 1 }
+    }
+  }
+  // Even a sheet that never stalled counts. Only the kind, never the item.
+  private var sheets: [String: Int] = [:]
 
   private func stalled(_ r: Watchdog.Report) {
     if r.ms < 100 {

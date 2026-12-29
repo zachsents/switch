@@ -171,29 +171,51 @@ private nonisolated struct Column<ID: Hashable & Sendable>: Layout {
   let margins: EdgeInsets
   let book: Book<ID>
 
-  private func laid(_ width: CGFloat, _ subviews: Subviews) -> (Laid<ID>, foot: CGFloat) {
+  // The chat behind a sheet gets measured again during its transition. Share the row
+  // measurements between sizing and placement, but always rebuild positions: offscreen
+  // estimates and indices can change without a change to the views themselves.
+  struct Cache {
+    var width: CGFloat?
+    var measured: [CGFloat] = []
+  }
+
+  func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+  func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = Cache() }
+
+  private func laid(_ width: CGFloat, _ subviews: Subviews, _ cache: inout Cache) -> (Laid<ID>, foot: CGFloat) {
     var heights = heights
     var foot: CGFloat = 0
     var made: [Int] = []
     let size = ProposedViewSize(width: width - margins.leading - margins.trailing, height: nil)
-    for s in subviews {
+    if cache.width != size.width || cache.measured.count != subviews.count {
+      cache.width = size.width
+      cache.measured = subviews.map { s in
+        s[Which.self] == nil ? 0 : s.sizeThatFits(size).height.rounded(.up)
+      }
+    }
+    for (s, h) in zip(subviews, cache.measured) {
       guard let i = s[Which.self], i <= ids.count else { continue }
       // Whole points, as the page's own place is: added up, they're never off.
-      let h = s.sizeThatFits(size).height.rounded(.up)
-      if i == ids.count { foot = h } else { (heights[i], made) = (h, made + [i]) }
+      if i == ids.count {
+        foot = h
+      } else {
+        heights[i] = h
+        made.append(i)
+      }
     }
     var laid = Laid(ids, heights, foot: foot, margins)
     laid.made = made
     return (laid, foot)
   }
 
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
     let width = proposal.replacingUnspecifiedDimensions().width
-    return CGSize(width: width, height: laid(width, subviews).0.height)
+    return CGSize(width: width, height: laid(width, subviews, &cache).0.height)
   }
 
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    let (laid, foot) = laid(bounds.width, subviews)
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+    let (laid, foot) = laid(bounds.width, subviews, &cache)
     let turn = book.lay(laid, bounds.width, foot: foot)
     let size = ProposedViewSize(width: bounds.width - margins.leading - margins.trailing, height: nil)
     for s in subviews {
