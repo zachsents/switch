@@ -68,7 +68,7 @@ import type { Dropping, ExpectInput } from "./expect-input.ts"
 import { DraftCopies } from "./draft-copies.ts"
 import { dueOf } from "./due.ts"
 import { lost } from "./draft-words.ts"
-import { Abilities, actionCheck, actionRules, FILLER, gate, lookedUp, NEWS } from "./gate.ts"
+import { Abilities, actionRules, CLOSING, FILLER, gate, lookedUp, NEWS } from "./gate.ts"
 import { Images } from "./image.ts"
 import {
   Attachment,
@@ -100,6 +100,7 @@ import { prepare, run } from "./records-query.ts"
 import { rulesAt, wakeRuleMemory, wakeRuleName } from "./rules.ts"
 import { dropped, REPEAT_MS, repeats } from "./said.ts"
 import { adjust, DIALS, dialsNow, railsOf } from "./settings.ts"
+import { closingRecord } from "./steer.ts"
 import { DismissSurprise, isTrouble, raise, TROUBLE_STAYS } from "./surprise.ts"
 
 const headSeq = (db: Database) =>
@@ -1252,15 +1253,15 @@ const item = tool(
 
 const closingRead = defineRead(
   "autonomy/closing",
-  (db, thread: string, space: SpaceId, text: string) => {
+  (db, thread: string, target: ActionItem, text: string, now: number) => {
     const { turn } = placeOf(db, thread)
     return {
       turn,
-      rules: rulesFor(db, space, text, 4),
+      rules: rulesFor(db, target.space, text, 4),
       context: [
-        lastAskIn(db, thread),
-        ...(turn === null ? [] : lookedUp(db, turn).slice(-12)),
-      ].join("\n"),
+        closingRecord(db, target, text, now),
+        `What this turn looked up:\n${(turn === null ? [] : lookedUp(db, turn).slice(-12)).join("\n") || "nothing"}`,
+      ].join("\n\n"),
     }
   },
 )
@@ -1298,7 +1299,7 @@ const closeItem = tool(
         return { closed: input.id }
       }
       const text = `Close ${target.title} as ${input.status}: ${input.why}`
-      const at = yield* brain.read(closingRead, thread, target.space, text)
+      const at = yield* brain.read(closingRead, thread, target, text, Date.now())
       const verdict = yield* gate("report", {
         key: `close:${input.id}`,
         work: thread,
@@ -1307,7 +1308,7 @@ const closeItem = tool(
         context: at.context,
         firm: true,
         without: ["hands"],
-        also: [actionCheck, ...actionRules(at.rules)],
+        also: [CLOSING, ...actionRules(at.rules)],
       }).pipe(
         Effect.orElseSucceed(() => ({ pass: false, reasons: ["Closure review unavailable"] })),
       )

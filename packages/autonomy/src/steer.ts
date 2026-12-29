@@ -17,6 +17,9 @@ const ABOUT_MS = 14 * DAY
 /** How much of what a card asked is shown: beside words on it, and for a card the steer names. */
 const ASKED = 500
 const ASKED_NAMED = 2000
+/** How much of a message of theirs is shown: more for a closing, held when their words are cut off. */
+const WORDS = 500
+const WORDS_CLOSING = 1500
 
 interface Said {
   readonly seq: number
@@ -29,8 +32,8 @@ interface Said {
   readonly cards: string | null
 }
 
-const line = (db: Database, m: Said, now: number, asked = ASKED) =>
-  `- ${when(m.time)} (${ago(now - m.time)}), in ${m.space}${repliedOn(db, m.seq, asked)}: ${flat(m.text, 500)}`
+const line = (db: Database, m: Said, now: number, asked = ASKED, words = WORDS) =>
+  `- ${when(m.time)} (${ago(now - m.time)}), in ${m.space}${repliedOn(db, m.seq, asked)}: ${flat(m.text, words)}`
 
 /** All the user's own messages, newest first: never the agent's, another agent's, nor one unsent. */
 const theirs = (db: Database, now: number) =>
@@ -190,8 +193,61 @@ const card = (
 const section = (head: string, lines: readonly string[]) =>
   `${head}:\n${lines.length === 0 ? "none" : lines.join("\n")}`
 
-/** The user's own words, answers and yeses that bear on a steer sent from `space`, as of `now`. */
-export const theirRecord = (db: Database, space: string, text: string, now: number) => {
+interface About {
+  readonly what: "steer" | "closing"
+  /** Cards shown whether or not its text names them. */
+  readonly cards: readonly string[]
+}
+
+const STEER: About = { what: "steer", cards: [] }
+
+/** What other agents wrote in `space` lately, each by its name: shown apart, as never the user's. */
+const others = (db: Database, space: string, now: number) =>
+  db
+    .query<{ name: string | null; text: string; time: number }, [string, number, number]>(
+      `SELECT s.name, m.text, m.time FROM messages m LEFT JOIN message_senders s ON s.seq = m.seq
+         WHERE m.space = ? AND m.source = 'peer' AND m.time > ? AND m.time <= ?
+           AND NOT EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = m.seq)
+         ORDER BY m.seq DESC LIMIT 8`,
+    )
+    .all(space, now - LATELY_MS, now)
+    .toReversed()
+    .map(
+      (m) =>
+        `- ${when(m.time)} (${ago(now - m.time)}), ${m.name ?? "an agent"}: ${flat(m.text, 500)}`,
+    )
+
+/**
+ * What closing a card is read against (app.ts `close_item`): the user's own words, taps and answers,
+ * the card first with what it asked and what they wrote on it, and other agents' words apart. Whose
+ * each is comes from its event's source, never from how it reached the turn.
+ */
+export const closingRecord = (
+  db: Database,
+  item: Pick<ActionItem, "id" | "space">,
+  text: string,
+  now: number,
+) =>
+  [
+    theirRecord(db, item.space, text, now, { what: "closing", cards: [item.id] }),
+    section(
+      "What other agents wrote there lately (never the user's word)",
+      others(db, item.space, now),
+    ),
+  ].join("\n\n")
+
+/**
+ * The user's own words, answers and yeses that bear on a steer sent from `space`, or on closing a
+ * card there, as of `now`; `cards` are shown whether or not `text` names them.
+ */
+export const theirRecord = (
+  db: Database,
+  space: string,
+  text: string,
+  now: number,
+  of: About = STEER,
+) => {
+  const words = of.what === "closing" ? WORDS_CLOSING : WORDS
   const all = theirs(db, now)
   const lately = all.filter((m) => m.time > now - LATELY_MS)
   const here = lately.filter((m) => m.space === space).slice(0, 15)
@@ -199,10 +255,12 @@ export const theirRecord = (db: Database, space: string, text: string, now: numb
   const shown = new Set([...here, ...elsewhere])
   const older = all.filter((m) => m.time > now - ABOUT_MS && !shown.has(m))
   const quotes = [...new Set(quotesIn(text))].map((q) => ({ q, from: sourceOf(q, all) }))
-  const named = [...new Set(text.match(/\bi-[0-9a-f]{10}\b/gu))].flatMap((id) => {
-    const i = getItem(db, id)
-    return i !== null && i.openedAt <= now ? [i] : []
-  })
+  const named = [...new Set([...of.cards, ...(text.match(/\bi-[0-9a-f]{10}\b/gu) ?? [])])].flatMap(
+    (id) => {
+      const i = getItem(db, id)
+      return i !== null && i.openedAt <= now ? [i] : []
+    },
+  )
   const answered = items(db, { status: "answered" })
     .filter((i) => (i.closedAt ?? 0) > now - LATELY_MS && (i.closedAt ?? 0) <= now)
     .toSorted((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
@@ -215,23 +273,23 @@ export const theirRecord = (db: Database, space: string, text: string, now: numb
     ].map((i) => [i.id, i]),
   )
   return [
-    `It's now ${when(now)}. The record of what's the user's own (their name: ${userName(db)}). The steer comes from the work in ${space}.`,
+    `It's now ${when(now)}. The record of what's the user's own (their name: ${userName(db)}). The ${of.what} comes from the work in ${space}.`,
     section(
       "What they wrote there lately, newest last",
-      here.toReversed().map((m) => line(db, m, now)),
+      here.toReversed().map((m) => line(db, m, now, ASKED, words)),
     ),
     section(
       "What they wrote elsewhere lately, newest last",
-      elsewhere.toReversed().map((m) => line(db, m, now)),
+      elsewhere.toReversed().map((m) => line(db, m, now, ASKED, words)),
     ),
     section(
-      "Before those, what they wrote with the most of the steer's words in it",
+      `Before those, what they wrote with the most of the ${of.what}'s words in it`,
       about(text, older, 10)
         .toSorted((a, b) => a.time - b.time)
-        .map((m) => line(db, m, now)),
+        .map((m) => line(db, m, now, ASKED, words)),
     ),
     section(
-      "Words the steer quotes, looked for in all they ever wrote",
+      `Words the ${of.what} quotes, looked for in all they ever wrote`,
       quotes.map(({ q, from }) =>
         from === null
           ? `- "${flat(q, 200)}": not in anything they wrote`
