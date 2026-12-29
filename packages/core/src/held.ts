@@ -23,13 +23,14 @@ const FRESH_MS = 10 * MIN
 const CALM_LOAD = 1
 const CALM_DISK_GB = 10
 
-/**
- * A wait for a machine's capacity to come back, as tasks word it. Not a watch for an overload (that
- * waits for the opposite), a negation ("no clearance") or a fit ("ear clearance"): Dec 13 live, the
- * first look raised those three.
- */
-const CAPACITY =
-  /\b(?:headroom|(?:explicit|recovery|machine|load) clearance|(?:explicit|heavy|build|free) slot|(?:on|after|until|once)\s+(?:the\s+)?(?:\S+\s+)?(?:recovery|recovers|recovered|eases|eased|calms|is idle))\b/iu
+// Match a dependency at the start, not instructions for after the watch fires.
+// A recovery needs a machine subject: "after successful recovery" isn't a load gate.
+const WAIT =
+  /^(?:(?:held|blocked|waiting|wait|paused|resume|retry|no heavy work)\s+)?(?:(?:for|on|after|until|once|when|pending|recheck)\s+)?(?:the\s+)?/iu
+const RESOURCE =
+  /^(?:(?:more|enough|sufficient|free|cpu|memory|disk)\s+)*(?:headroom|load (?:eases|drops|calms)|(?:explicit |recovery |machine |load )+clearance|(?:explicit|heavy|build|free) slot)\b/iu
+const RECOVERY = /^(?:recovery|recovers|recovered|eases|eased|calms|is idle|clearance)\b/iu
+
 /** Parts of a machine's name too common to say which machine a text means. */
 const GENERIC = new Set(["macbook", "macos", "linux", "host", "local", "server", "desktop"])
 
@@ -129,6 +130,21 @@ const named = (text: string, all: readonly string[]) =>
       ),
   )
 
+const capacity = (wait: string) => {
+  const condition = wait.trim().replace(WAIT, "")
+  if (RESOURCE.test(condition)) {
+    return { text: condition.split(/[.,;:\n]/u, 1)[0] ?? "", needsName: false }
+  }
+  const subject = /^(?:explicit\s+)?(?<name>[\w.-]+)(?:['’]s)?\s+/iu.exec(condition)
+  if (subject?.groups?.name === undefined) {
+    return null
+  }
+  const need = condition.slice(subject[0].length)
+  return RESOURCE.test(need) || RECOVERY.test(need)
+    ? { text: subject.groups.name, needsName: true }
+    : null
+}
+
 /** Tasks held past HELD_MS as of `now`. */
 export const heldOf = (db: Database, now: number): Held[] => {
   const rows = db
@@ -145,8 +161,12 @@ export const heldOf = (db: Database, now: number): Held[] => {
   if (rows.length === 0) {
     return []
   }
-  const watches = db.query<{ what: string; by: number | null; when_q: string | null }, [string]>(
-    "SELECT what, by, when_q FROM expectations WHERE thread = ? AND status = 'open'",
+  const watches = db.query<
+    { what: string; item: number; by: number | null; when_q: string | null },
+    [string]
+  >(
+    `SELECT what, by, when_q, CASE WHEN json_valid(when_q) THEN json_extract(when_q, '$.from') IS 'items' ELSE 0 END AS item
+       FROM expectations WHERE thread = ? AND status = 'open'`,
   )
   const scripts = db.query<{ name: string }, [string]>(
     "SELECT name FROM scripts WHERE thread = ? AND status = 'running'",
@@ -157,9 +177,6 @@ export const heldOf = (db: Database, now: number): Held[] => {
     const xs = watches.all(r.thread)
     const running = scripts.all(r.thread)
     const status = r.reason === null ? "waiting" : "blocked"
-    const on = [r.reason ?? "", ...xs.map((x) => x.what), ...running.map((s) => s.name)]
-      .filter((s) => s !== "")
-      .join("; ")
     const base = {
       thread,
       parent: r.parent,
@@ -167,23 +184,31 @@ export const heldOf = (db: Database, now: number): Held[] => {
       space: spaceOfWork(db, thread) ?? HOME,
       status,
       since: r.ended_at,
-      on,
     } as const
     const fires = xs.some((x) => x.by !== null || x.when_q !== null) || running.length > 0
     if (!fires) {
-      return [{ ...base, why: "unbound", calm: "" }]
+      const on = [r.reason, ...xs.map((x) => x.what)].filter(Boolean).join("; ")
+      return [{ ...base, on, why: "unbound", calm: "" }]
     }
-    if (!CAPACITY.test(on)) {
-      return []
+    // A block declares its own dependency. Otherwise each watch stands alone:
+    // never borrow a machine, condition or clearance from a sibling or script name.
+    const waits = r.reason === null ? xs.filter((x) => !x.item).map((x) => x.what) : [r.reason]
+    for (const on of waits) {
+      const gate = capacity(on)
+      if (!gate) {
+        continue
+      }
+      vitals ??= readings(db, now)
+      const latest = vitals
+      const all = [...latest.keys()]
+      const matches = named(gate.text, all)
+      const machines = matches.length > 0 || gate.needsName ? matches : all
+      const read = machines.flatMap((m) => latest.get(m) ?? [])
+      if (read.length > 0 && read.every(isCalm)) {
+        return [{ ...base, on, why: "met", calm: read.map(said).join("; ") }]
+      }
     }
-    vitals ??= readings(db, now)
-    const all = [...vitals.keys()]
-    const meant = named(on, all)
-    const read = (meant.length > 0 ? meant : all).flatMap((m) => vitals?.get(m) ?? [])
-    if (read.length === 0 || !read.every(isCalm)) {
-      return []
-    }
-    return [{ ...base, why: "met", calm: read.map(said).join("; ") }]
+    return []
   })
 }
 
