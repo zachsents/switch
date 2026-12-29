@@ -9,7 +9,7 @@ const brain = () => {
   const db = new Database(":memory:")
   db.run(`
     CREATE TABLE threads (thread TEXT PRIMARY KEY, parent TEXT, title TEXT, status TEXT, turn TEXT,
-      result TEXT, cost_usd REAL, ended_at INTEGER);
+      result TEXT, cost_usd REAL, ended_at INTEGER, session TEXT);
     CREATE TABLE thread_blocks (thread TEXT PRIMARY KEY, reason TEXT NOT NULL);
     CREATE TABLE expectations (thread TEXT, what TEXT, status TEXT);
     CREATE TABLE scripts (name TEXT, thread TEXT, status TEXT);
@@ -21,7 +21,7 @@ const brain = () => {
     CREATE TABLE thread_stages (thread TEXT PRIMARY KEY, stage TEXT NOT NULL);
   `)
   for (const t of ["script", "watch", "bare", "open", "over"]) {
-    db.run("INSERT INTO threads VALUES (?, 'space:a', ?, 'done', 'turn', '', 0, 1)", [
+    db.run("INSERT INTO threads VALUES (?, 'space:a', ?, 'done', 'turn', '', 0, 1, NULL)", [
       `task-${t}`,
       t,
     ])
@@ -59,11 +59,15 @@ test("a blocked thread is unfinished, with a script, a watch or nothing of its o
 test("the work list says so to what asks from outside: blocked, waiting or done", () => {
   const db = brain()
   const work = threads.sources?.find((s) => s.name === "work")?.select ?? ""
+  db.run("UPDATE threads SET session='current' WHERE thread='task-watch'")
   const rows = db
-    .query<{ thread: string; status: string }, []>(
-      `SELECT thread, status FROM (${work}) ORDER BY thread`,
+    .query<{ thread: string; status: string; session: string | null }, []>(
+      `SELECT thread, status, session FROM (${work}) ORDER BY thread`,
     )
     .all()
+  expect(rows.filter((r) => r.session !== null)).toEqual([
+    { thread: "task-watch", status: "blocked", session: "current" },
+  ])
   expect(rows.map((r) => [r.thread, r.status])).toEqual([
     ["task-bare", "blocked"],
     ["task-open", "waiting"],
@@ -89,7 +93,7 @@ test("a work's space is where it's filed, else where it was started from", () =>
     ["task-under", "task-filed"],
     ["run-1", null],
   ]) {
-    db.run("INSERT INTO threads VALUES (?, ?, '', 'done', 'turn', '', 0, 1)", [
+    db.run("INSERT INTO threads VALUES (?, ?, '', 'done', 'turn', '', 0, 1, NULL)", [
       thread ?? null,
       parent ?? null,
     ])

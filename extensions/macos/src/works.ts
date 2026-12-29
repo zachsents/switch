@@ -57,7 +57,7 @@ const query = async (asked: object, timeoutMs = 30_000) => {
     signal: AbortSignal.timeout(timeoutMs),
   })
   const body: unknown = await r.json()
-  return { ok: r.ok, body }
+  return { ok: r.ok, status: r.status, body }
 }
 
 /** The brain's rows whose `field` is one of `values`. */
@@ -111,72 +111,58 @@ export const going: Going = async (works) => {
 
 /** Rows the brain answers at most at once. */
 const PAGE = 500
-/** How far back a session may have started: long past what a compressed file is kept. */
-const STARTED_DAYS = 45
 
-const Started = Schema.Struct({
+const Sessions = Schema.Struct({
   isError: Schema.optionalKey(Schema.Boolean),
   structuredContent: Schema.Struct({
-    events: Schema.Array(Schema.Struct({ "payload.session": Schema.optionalKey(Schema.String) })),
+    rows: Schema.Array(Schema.Struct({ session: Schema.NullOr(Schema.String) })),
   }),
 })
 
 /** The sessions that tasks which still go on would resume; null when that can't be told. */
 export type Resumable = () => Promise<ReadonlySet<string> | null>
 
+const unknownSessions = (reason: string) => {
+  console.warn(`Can't check resumable sessions: ${reason}`)
+  return null
+}
+
 /**
- * Asks the brain, which records each session a thread starts. A thread has one: its newest. One it
- * left behind, by a compaction or a fresh start, is never read again (sessions.ts), however long
- * its task goes on, and one compacted while idle has none until it next starts.
+ * Ask for the task's current session in the same read as its status. Replaying session starts
+ * walked weeks of the event log twice per sweep and could miss a long-idle task. A compacted
+ * task has no session until it starts again. Never take an incomplete answer as permission.
  */
 export const resumable: Resumable = async () => {
   try {
-    const { ok, body } = await query({
-      from: "work",
-      where: [
-        { field: "thread", op: "startsWith", value: "task-" },
-        ...[...OVER].map((value) => ({ field: "status", op: "!=", value })),
-      ],
-      fields: ["thread", "status"],
-      limit: PAGE,
-    })
-    const rows = Schema.decodeUnknownOption(Rows)(body)
-    if (!ok || rows._tag === "None" || rows.value.isError === true) {
-      return null
-    }
-    const tasks = rows.value.structuredContent.rows.flatMap((r) => r.thread ?? [])
-    // As many as it answers at most: there may be more.
-    if (tasks.length >= PAGE) {
-      return null
-    }
-    if (tasks.length === 0) {
-      return new Set()
-    }
-    const newest = await query(
+    const { ok, body, status } = await query(
       {
-        from: "events",
+        from: "work",
         where: [
-          { field: "type", op: "==", value: "thread.session" },
-          { field: "payload.thread", op: "in", value: tasks },
+          { field: "thread", op: "startsWith", value: "task-" },
+          ...[...OVER].map((value) => ({ field: "status", op: "!=", value })),
         ],
-        latest: "payload.thread",
-        since: STARTED_DAYS * 24 * 60,
-        fields: ["payload.session"],
+        fields: ["session"],
         limit: PAGE,
       },
       180_000,
     )
-    const found = Schema.decodeUnknownOption(Started)(newest.body)
-    if (!newest.ok || found._tag === "None" || found.value.isError === true) {
-      return null
+    if (!ok) {
+      return unknownSessions(`HTTP ${status}`)
+    }
+    const found = Schema.decodeUnknownOption(Sessions)(body)
+    if (found._tag === "None" || found.value.isError === true) {
+      return unknownSessions("missing or invalid work rows")
+    }
+    const { rows } = found.value.structuredContent
+    if (rows.length >= PAGE) {
+      return unknownSessions("work page full")
     }
     return new Set(
-      found.value.structuredContent.events.flatMap((e) => {
-        const id = e["payload.session"] ?? ""
-        return id === "" ? [] : [id.toLowerCase()]
-      }),
+      rows.flatMap(({ session }) =>
+        session === null || session === "" ? [] : [session.toLowerCase()],
+      ),
     )
-  } catch {
-    return null
+  } catch (error) {
+    return unknownSessions(error instanceof Error ? error.name : "query failed")
   }
 }

@@ -1089,7 +1089,7 @@ export const threads: Projection = {
       // walks the entire transcript each time another task mentions it.
       name: "work",
       description:
-        "Threads: thread (\"space:<id>\" for a space's chat, \"side:<extension>:<space>:<key>\" for an extension's side thread, else a task or child), lifetime (durable or turn, steer the durable parent for turn children), last_action, waiting_on, parent, title, status (idle, running, done, blocked, waiting, interrupted, failed, limited; blocked: explicitly unfinished, waiting_on names the blocker; waiting: its turn ended but its work goes on, a watch of its own open or a script it set running; done: nothing of it goes on), result (its last reply), cost_usd, ended_at, space (the one it's in or was filed in), stage (a running task's word or two on where it stands), link (its page in the apps: a space's chat is its space's).",
+        "Threads: thread (\"space:<id>\" for a space's chat, \"side:<extension>:<space>:<key>\" for an extension's side thread, else a task or child), lifetime (durable or turn, steer the durable parent for turn children), last_action, waiting_on, parent, title, status (idle, running, done, blocked, waiting, interrupted, failed, limited; blocked: explicitly unfinished, waiting_on names the blocker; waiting: its turn ended but its work goes on, a watch of its own open or a script it set running; done: nothing of it goes on), result (its last reply), cost_usd, ended_at, space (the one it's in or was filed in), stage (a running task's word or two on where it stands), session (the current provider session id, empty or null when none), link (its page in the apps: a space's chat is its space's).",
       select: `SELECT thread, parent, title, CASE WHEN status != 'running' AND EXISTS (SELECT 1 FROM thread_blocks b WHERE b.thread=threads.thread) THEN 'blocked' WHEN ${WAITING_IN_LIST} THEN 'waiting' ELSE status END AS status, turn, result, cost_usd, ended_at, CASE WHEN thread LIKE 'space:%' THEN 'switchboard://space/' || substr(thread, 7) ELSE 'switchboard://thread/' || thread END AS link, rowid AS n, 'durable' AS lifetime,
  (SELECT json_extract(i.body,'$.name') FROM turn_spans span JOIN thread_items i ON i.thread=span.thread
    AND i.seq BETWEEN span.first AND span.last
@@ -1097,13 +1097,13 @@ export const threads: Projection = {
      AND json_extract(i.body,'$.kind')='tool' ORDER BY i.seq DESC LIMIT 1) AS last_action,
  coalesce((SELECT reason FROM thread_blocks b WHERE b.thread=threads.thread),(SELECT group_concat(x.what,'; ') FROM expectations x WHERE x.status='open' AND x.thread=threads.thread),
  (SELECT group_concat(s.name,'; ') FROM scripts s WHERE s.thread=threads.thread AND s.status='running')) AS waiting_on,
- ${spaceSql("threads")} AS space, (SELECT stage FROM thread_stages g WHERE g.thread=threads.thread) AS stage FROM threads
+ ${spaceSql("threads")} AS space, (SELECT stage FROM thread_stages g WHERE g.thread=threads.thread) AS stage, threads.session AS session FROM threads
  UNION ALL SELECT c.thread,c.parent,c.title,
  CASE WHEN c.status='running' AND (t.turn IS NOT c.turn OR t.status!='running') THEN 'interrupted' ELSE c.status END,
  c.turn,c.result,0,CASE WHEN c.status='running' AND t.turn=c.turn AND t.status='running' THEN 0 ELSE c.at END,
  CASE WHEN t.thread LIKE 'space:%' THEN 'switchboard://space/' || substr(t.thread,7) ELSE 'switchboard://thread/' || t.thread END,
  c.n,'turn',c.action,CASE WHEN c.status='running' AND t.turn=c.turn AND t.status='running' AND c.action='wait' THEN 'provider' END,
- ${spaceSql("t")}, NULL FROM turn_children c JOIN threads t ON t.thread=c.owner`,
+ ${spaceSql("t")}, NULL, NULL FROM turn_children c JOIN threads t ON t.thread=c.owner`,
       columns: [
         "thread",
         "lifetime",
@@ -1118,9 +1118,11 @@ export const threads: Projection = {
         "ended_at",
         "space",
         "stage",
+        "session",
         "link",
         "n",
       ],
+      named: ["session"],
       time: "ended_at",
       order: "n",
       // Each thread's last action reads its items, and its waiting its watches and scripts.

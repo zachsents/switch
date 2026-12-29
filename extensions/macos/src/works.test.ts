@@ -222,40 +222,45 @@ test.if(process.platform === "darwin")("what nothing claims starts no wait", asy
 })
 
 test("a task that goes on keeps only its newest session, and none once compacted", async () => {
-  const Asked = Schema.Struct({
+  const SessionQuery = Schema.Struct({
     from: Schema.String,
-    latest: Schema.optionalKey(Schema.String),
-    where: Schema.Array(Schema.Struct({ field: Schema.String, value: Schema.Unknown })),
+    fields: Schema.Array(Schema.String),
+    where: Schema.Array(
+      Schema.Struct({ field: Schema.String, op: Schema.String, value: Schema.String }),
+    ),
   })
+  let rows: readonly object[] = [{ session: "S-NEW" }, { session: "" }, { session: null }]
   let sound = true
   const server = Bun.serve({
     port: 0,
     fetch: async (request) => {
-      const { from, latest, where } = Schema.decodeUnknownSync(Asked)(await request.json())
-      if (from === "work") {
-        const rows = [
-          { thread: "task-running", status: "running" },
-          { thread: "task-compacted", status: "waiting" },
-        ]
-        return Response.json({ structuredContent: { rows } })
-      }
-      expect(latest).toBe("payload.thread")
-      expect(where.find((w) => w.field === "payload.thread")?.value).toEqual([
-        "task-running",
-        "task-compacted",
-      ])
-      const events = [{ "payload.session": "S-NEW" }, { "payload.session": "" }]
-      return Response.json({ structuredContent: { events }, isError: !sound })
+      const asked = Schema.decodeUnknownSync(SessionQuery)(await request.json())
+      expect(asked).toEqual({
+        from: "work",
+        fields: ["session"],
+        where: [
+          { field: "thread", op: "startsWith", value: "task-" },
+          { field: "status", op: "!=", value: "done" },
+          { field: "status", op: "!=", value: "failed" },
+        ],
+      })
+      return Response.json({ structuredContent: { rows }, isError: !sound })
     },
   })
-  const was = process.env.SWITCH_URL
+  const prior = process.env.SWITCH_URL
   process.env.SWITCH_URL = String(server.url).replace(/\/$/u, "")
   try {
     expect(await resumable()).toEqual(new Set(["s-new"]))
+    rows = [{}]
+    expect(await resumable()).toBeNull()
+    rows = Array.from({ length: 500 }, () => ({ session: "S-FULL" }))
+    expect(await resumable()).toBeNull()
+    rows = []
+    expect(await resumable()).toEqual(new Set())
     sound = false
     expect(await resumable()).toBeNull()
   } finally {
-    process.env.SWITCH_URL = was
+    process.env.SWITCH_URL = prior
     await server.stop(true)
   }
 })
