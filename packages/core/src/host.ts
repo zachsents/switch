@@ -1957,6 +1957,25 @@ export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>
     let failures = 0
     let reached = Date.now()
     const lost = { at: 0 }
+    // A machine asleep tries nothing, so the stretch out of reach starts over when the wall clock
+    // jumps (Dec 29: 20 minutes asleep, then one failed dial on waking reported the core).
+    const awake = { at: Date.now() }
+    const tick = () => {
+      const now = Date.now()
+      if (now - awake.at > WAKE_GAP_MS) {
+        lost.at = now
+      }
+      awake.at = now
+    }
+    // periodic: a sleep shows only as the wall clock jumping between ticks.
+    yield* Effect.forkChild(
+      Effect.forever(Effect.andThen(Effect.sleep(WAKE_TICK_MS), Effect.sync(tick))),
+    )
+    /** When the stretch out of reach began. An attempt may fail on waking, before the ticker ran. */
+    const away = () => {
+      tick()
+      return Math.max(reached, lost.at)
+    }
     // gap-filler: not a clock: each pass holds the link until it drops; the sleep is a retry's
     // jittered backoff.
     for (;;) {
@@ -1964,14 +1983,13 @@ export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>
       const shown = url.replace(/token=[^&]+/u, "token=…")
       const linked: { at: number | null } = { at: null }
       // A core down for a restart (a deploy's swap) is retried quietly; only one still away past
-      // DOWN_REPORTED_MS is a failure, logged as one and so reported.
-      const away = Math.max(reached, lost.at)
+      // DOWN_REPORTED_MS of this machine awake is a failure, logged as one and so reported.
       const taken = yield* link1(host, url, linked).pipe(
         Effect.catchCause((cause) => {
           if (linked.at !== null) {
             return Effect.logInfo(droppedWhy(Date.now() - linked.at, cause)).pipe(Effect.as(false))
           }
-          if (!downTooLong(away, Date.now())) {
+          if (!downTooLong(away(), Date.now())) {
             return Effect.logInfo(`Core at ${shown} not reached yet, retrying`).pipe(
               Effect.as(false),
             )
