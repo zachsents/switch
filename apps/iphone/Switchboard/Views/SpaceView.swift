@@ -96,6 +96,8 @@ struct SpaceView: View {
         .onChange(of: phone.lit) { _, lit in if let lit { scroll.scrollTo(lit, anchor: .center) } }
       }
     }
+    // With nothing to list it's no wider than that, and its paper with it: the page was black.
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(SIS.paper)
     .onAppear { phone.made(id) }
   }
