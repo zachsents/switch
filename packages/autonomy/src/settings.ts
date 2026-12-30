@@ -70,6 +70,14 @@ export const DIALS: Readonly<Record<string, Dial>> = {
     default: "",
     text: true,
   },
+  "gateway.daily": {
+    label: "Gateway spend line",
+    what: "dollars the AI gateway may take in 24 hours before it's trouble: a surprise, never a cap",
+    default: 5,
+    min: 1,
+    max: 500,
+    unit: "$",
+  },
   "effort.default": {
     label: "Default effort",
     what: "the effort a turn takes when nothing says otherwise",

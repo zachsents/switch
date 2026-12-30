@@ -633,6 +633,34 @@ const make = Effect.fnUntraced(function* making(profile: Profile | Effect.Effect
   } satisfies ModelsShape
 })
 
+/**
+ * The gateway account's spend to date and what's left, in dollars: every key's and project's on it.
+ * Never its `report`, which bills each query.
+ */
+export const gatewayCredits = Effect.gen(function* reading() {
+  const k = yield* gatewayKey
+  return yield* Effect.tryPromise({
+    try: async (signal) => {
+      const res = await fetch(`${GATEWAY}credits`, {
+        headers: { Authorization: `Bearer ${Redacted.value(k)}` },
+        signal,
+      })
+      const reply: unknown = await res.json()
+      const used = Number(field(reply, "total_used") ?? Number.NaN)
+      if (!res.ok || !Number.isFinite(used)) {
+        throw new Error(String(res.status))
+      }
+      return { used, balance: num(field(reply, "balance")) }
+    },
+    catch: (e) => new ModelError({ reason: `Gateway credits: ${String(e)}` }),
+  })
+}).pipe(
+  Effect.timeout("30 seconds"),
+  Effect.mapError((e) =>
+    e instanceof ModelError ? e : new ModelError({ reason: "Gateway credits: timed out" }),
+  ),
+)
+
 export class Models extends Context.Service<Models, ModelsShape>()("switch/Models") {
   static readonly layer = (profile: Profile | Effect.Effect<Profile>) =>
     Layer.effect(Models, make(profile))

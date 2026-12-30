@@ -127,7 +127,25 @@ const SILENT = [
   "run.ended",
   // Files shared into a draft on a Mac: they say themselves once the message is sent.
   "draft.",
+  // Switch's own state, read where it's kept: a credential used, an account's windows, the models
+  // there are, a machine's loops, a client's frame times, the gateway's spend.
+  "credential.seen",
+  "account.state",
+  "model.catalog",
+  "host.loops",
+  "client.perf",
+  "gateway.spent",
 ]
+
+/**
+ * A machine's readings, with or without a stream: state its alarms, presence and health read as it
+ * comes, never news of a space (triage's `STATE`). Dec 20-29, with the state above, these were a
+ * third of what the tagger asked the decision model about.
+ */
+const READINGS = [".vitals", ".attention"]
+
+const unsaid = (type: string) =>
+  SILENT.some((p) => type.startsWith(p)) || READINGS.some((suffix) => type.endsWith(suffix))
 
 /** A script's record (scripts.ts): in the space that set the script. */
 const scriptLine = (e: StoredEvent): Line | null => {
@@ -256,7 +274,7 @@ export const line = (e: StoredEvent): Line | null => {
   if (fromScript !== null) {
     return fromScript
   }
-  if (SILENT.some((p) => e.type.startsWith(p))) {
+  if (unsaid(e.type)) {
     return null
   }
   // The user's tapback says itself, and the words it's on when it's on some; yours, or one taken

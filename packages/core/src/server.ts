@@ -134,6 +134,7 @@ import { scriptsApp } from "./scripts-app.ts"
 import { usageApp } from "./usage.ts"
 import { ownersRoute } from "./owners.ts"
 import { eventsRoute, scriptsConfig, scriptsRetire, scriptsRoute } from "./scripts.ts"
+import { gatewaySpendConfig, gatewaySpendWatch } from "./gateway-spend.ts"
 import { loopsConfig } from "./loops.ts"
 import { itemChecks } from "./item-checks.ts"
 import { syncView } from "./light.ts"
@@ -212,6 +213,7 @@ export const brainParts: readonly {
   pagesConfig,
   scriptsConfig,
   loopsConfig,
+  gatewaySpendConfig,
   notifyConfig,
   asksConfig,
   draftConfig,
@@ -875,6 +877,7 @@ const layerWorkers = Layer.unwrap(
             superviseWorker,
             regressionsWatch(c.brain),
             errorsWatch,
+            gatewaySpendWatch,
           ),
     ),
   ),

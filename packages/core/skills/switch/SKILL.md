@@ -53,6 +53,11 @@ sends on an isolated copy. Only the deploy swaps releases; recovery is an operat
   orchestrator or another task, and never tell a task to: queue on the heavy lock and let it decide.
   Native UI proof can run on hosted GitHub macOS runners instead; a run's end is the event
   `run.ended` (`payload.run`, `payload.conclusion`): expect on it, never watch it.
+- A replay or an eval of a check runs on what the check runs on live, and never by default on the AI
+  gateway, which bills each call: the code's `codex` profile puts gates and triage there. Give it
+  the Claude subscription's `Models` instead (`subscriptionModels(model, budgetUsd, ledger)`,
+  `packages/migrate/src/subscription.ts`), keep answers by input so a rerun asks only what changed,
+  and read a sample of 30 before the whole set. Only the decision model itself needs the gateway.
 - `bun run check` (denylist, UI copy, lint, format) and `bun run typecheck` after edits.
 - UI copy is labels, data and a one- or two-word placeholder; `ui-captions` fails on the rest.
   Its allowlist (`scripts/ui-captions.allow`) is for real information only, such as a permission
