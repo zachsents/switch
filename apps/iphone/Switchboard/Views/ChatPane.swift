@@ -181,6 +181,7 @@ struct ChatPane: View {
         settle(lines)
       }
       .onAppear {
+        if root == nil { phone.made(id) { [weak scroller] in scroller?.shown ?? (false, false) } }
         Perf.shared.lines = lines.count
         // The rest of what it holds, read ahead off the main thread before it's scrolled up to:
         // bubbles that parsed their words as they came in stalled the scroll (on the phone, 100 to

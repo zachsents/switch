@@ -7,11 +7,11 @@ import UIKit
 
 /// How long the phone waited on the network, sent to the core as `client.perf` emits (kind `net`): the
 /// frames can all be quick while what they show is an hour old. Each launch, return to the front, page
-/// opened and message sent is a record: when it first had something to show (`firstMs`), when that was
-/// the core's latest (`currentMs`; none when the user left before), and what it took, as sockets
-/// dialed, when one opened and first said something, bytes, and the kind of network. A launch says
-/// when what the last run held was in (`keptMs`), if it held anything. Timings, counts and kinds: no
-/// words, and no name of a space, a person, a network or a place.
+/// opened and message sent is a record: when it first had something on screen (`firstMs`: lines drawn,
+/// not only held), when all that's in view of it was the core's latest (`currentMs`; none when the user
+/// left before), and what it took, as sockets dialed, when one opened and first said something, bytes,
+/// and the kind of network. A launch says when what the last run held was in (`keptMs`), if it held
+/// anything. Timings, counts and kinds: no words, and no name of a space, a person, a network or a place.
 @MainActor
 final class Net {
   static let shared = Net()
@@ -132,9 +132,9 @@ final class Net {
 
   // MARK: What's on screen
 
-  /// What the page in front shows by now, on screen two frames from here: something, or all there is.
+  /// What the page in front has drawn by now, on screen two frames from here: something, or all there is.
   func look() {
-    guard fronted, !looking else { return }
+    guard fronted, !looking, !waits.isEmpty else { return }
     let (shows, whole) = (Phone.shared.showing, Phone.shared.whole)
     guard waits.contains(where: { ($0.first == nil && shows) || ($0.current == nil && whole) }) else { return }
     looking = true
@@ -142,10 +142,15 @@ final class Net {
     Task {
       await Frames.pass()
       looking = false
+      // What came in as it was asked may have more to draw than those two frames took.
+      let still = whole && Phone.shared.whole
       for i in waits.indices where waits[i].begun <= asked {
         let now = waits[i].now
-        if waits[i].first == nil { waits[i].first = now }
-        if whole, waits[i].current == nil { waits[i].current = now }
+        if waits[i].first == nil {
+          waits[i].first = now
+          if waits[i].what == "open" { Perf.shared.drawn() }
+        }
+        if still, waits[i].current == nil { waits[i].current = now }
       }
       end()
       look()
@@ -170,7 +175,7 @@ final class Net {
   }
 
   private func record(_ w: Wait) {
-    if w.what == "open", w.dials == 0, let first = w.first, first < 0.15, let current = w.current, current <= first {
+    if w.what == "open", w.dials == 0, let first = w.first, first < 0.2, let current = w.current, current <= first {
       quick += 1
       return
     }

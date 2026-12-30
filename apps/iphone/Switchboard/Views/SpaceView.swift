@@ -99,6 +99,7 @@ struct SpaceView: View {
     // With nothing to list it's no wider than that, and its paper with it: the page was black.
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(SIS.paper)
+    .onAppear { phone.made(id) }
   }
 
   private var widgets: some View {

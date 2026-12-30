@@ -116,6 +116,12 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
       ])
   }
 
+  /// The page being opened has lines on screen: how long that took, beside its frames.
+  func drawn() {
+    guard let m = meter, m.kind == "open", m.info["linesMs"] == nil else { return }
+    meter?.info["linesMs"] = .number(Self.ms(CACurrentMediaTime() - m.begun))
+  }
+
   /// A chat's scroll moving or come to rest: its frames while it moves.
   func scrolling(_ moving: Bool) {
     if moving {

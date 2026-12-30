@@ -116,7 +116,7 @@ export const devtools = async (url: string) => {
     await opened.promise
     let next = 0
     const replies = new Map<number, (reply: Json) => void>()
-    const events = new Map<string, () => void>()
+    const events = new Map<string, (params: Json) => void>()
     ws.addEventListener("message", (e) => {
       const m: unknown = JSON.parse(String(e.data))
       if (!isJson(m)) {
@@ -125,7 +125,7 @@ export const devtools = async (url: string) => {
       if (typeof m.id === "number") {
         replies.get(m.id)?.(m)
       } else if (typeof m.method === "string") {
-        events.get(m.method)?.()
+        events.get(m.method)?.(isJson(m.params) ? m.params : {})
       }
     })
     const send = async (method: string, params: Json = {}) => {
@@ -150,6 +150,12 @@ export const devtools = async (url: string) => {
     await loaded.promise
     return {
       send,
+      /** The debugger's next report of `method`: what it said. */
+      next: async (method: string) => {
+        const said = Promise.withResolvers<Json>()
+        events.set(method, said.resolve)
+        return await said.promise
+      },
       close: async () => {
         ws.close()
         await close()
