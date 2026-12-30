@@ -39,12 +39,16 @@ import SwiftUI
     window.makeKeyAndVisible()
   }
 
-  /// Gone, unless another was opened as it went.
+  /// Gone, unless another was opened as it went. A turn later: SwiftUI says so partway through putting the
+  /// sheet away, and the keyboard going with the key window has it lay out again right then, which it
+  /// ends the app over.
   fileprivate func gone() {
-    guard Phone.shared.asking == nil, let window, !window.isHidden else { return }
-    pages?.accessibilityElementsHidden = false
-    if window.isKeyWindow { pages?.makeKey() }
-    window.isHidden = true
+    Task {
+      guard Phone.shared.asking == nil, let window, !window.isHidden else { return }
+      pages?.accessibilityElementsHidden = false
+      if window.isKeyWindow { pages?.makeKey() }
+      window.isHidden = true
+    }
   }
 
   private var pages: UIWindow? { window?.windowScene?.windows.first { $0.windowLevel == .normal } }
