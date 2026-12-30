@@ -17,6 +17,7 @@
 //   "unmarkedQuietDays": 14,
 //   "minFreeGb": 15,
 //   "sessions": { "volume": "/Volumes/Spare" } // old agent sessions' files, to a drive (session-archive.ts)
+//   "sessionsWhenShort": { "freeGiB": 25, "days": 7 } // with less than that free, their compressed files kept only so long (sweeps.ts)
 // }
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -36,6 +37,7 @@ export interface OffloadConfig {
   readonly unmarkedQuietDays?: number
   readonly minFreeGb?: number
   readonly sessions?: SessionArchive
+  readonly sessionsWhenShort?: { readonly freeGiB: number; readonly days: number }
 }
 
 export interface Offloaded {
