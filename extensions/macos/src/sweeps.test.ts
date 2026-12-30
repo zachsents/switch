@@ -18,6 +18,7 @@ import path from "node:path"
 import {
   compressTranscripts,
   dropCompressedTranscripts,
+  dropCompressedWhenShort,
   packer,
   tidyDeviceSupport,
   tidyLeftovers,
@@ -278,6 +279,61 @@ describe("dropCompressedTranscripts", () => {
     for (const f of [recent, running, runningSide, held, plain, outside]) {
       expect(existsSync(f)).toBe(true)
     }
+  })
+})
+
+describe("dropCompressedWhenShort", () => {
+  const setup = (name: string) => {
+    const root = path.join(dir, name)
+    const make = (n: number, days: number, ends = ".jsonl.gz") => {
+      const f = path.join(root, `a/projects/p/0b1e0174-cd5a-3555-c474-0000000000${n}${ends}`)
+      mkdirSync(path.dirname(f), { recursive: true })
+      writeFileSync(f, "x".repeat(10_000))
+      const at = new Date(Date.now() - days * 86_400_000)
+      utimesSync(f, at, at)
+      return f
+    }
+    return { root, make }
+  }
+  const rule = { days: 7, least: 100_000 }
+
+  test("takes the oldest past its days first, and stops once there's room", async () => {
+    const { root, make } = setup("short")
+    const [nine, twelve, ten] = [make(41, 9), make(42, 12), make(43, 10)]
+    const six = make(44, 6.9)
+    const plain = make(45, 12, ".jsonl")
+    // The volume's own figure stays behind: what's deleted counts by itself.
+    expect(await dropCompressedWhenShort(rule, root, () => 85_000)).toBe(20_000)
+    expect([twelve, ten, nine, six, plain].map((f) => existsSync(f))).toEqual([
+      false,
+      false,
+      true,
+      true,
+      true,
+    ])
+    expect(await dropCompressedWhenShort(rule, root, () => 0)).toBe(10_000)
+    expect([nine, six, plain].map((f) => existsSync(f))).toEqual([false, true, true])
+  })
+
+  test("takes nothing with room, nor a running session's or an open one", async () => {
+    const { root, make } = setup("roomy")
+    const [free, running, held] = [make(51, 12), make(52, 12), make(53, 12)]
+    expect(await dropCompressedWhenShort(rule, root, () => 100_000)).toBe(0)
+    expect(existsSync(free)).toBe(true)
+    const runs = spawn(process.execPath, [
+      "-e",
+      "setTimeout(() => {}, 30000)",
+      "--resume",
+      "0b1e0174-cd5a-3555-c474-000000000052",
+    ])
+    const holds = spawn("sleep", ["30"], { stdio: [openSync(held, "r"), "ignore", "ignore"] })
+    await Bun.sleep(300)
+    const freed = await dropCompressedWhenShort(rule, root, () => 0).finally(() => {
+      runs.kill()
+      holds.kill()
+    })
+    expect(freed).toBe(10_000)
+    expect([free, running, held].map((f) => existsSync(f))).toEqual([false, true, true])
   })
 })
 

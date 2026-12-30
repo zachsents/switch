@@ -810,34 +810,30 @@ export const compressTranscripts = async (
 export const COMPRESSED_KEEP_DAYS = 14
 
 /**
- * Old compressed Claude session files, deleted: one that `compressTranscripts` left, untouched
- * for `days`. Nothing reads one again: a session whose transcript is gone starts from a file Switch
- * writes from the thread's history (claudeAdapter), and the brain keeps every turn. A session a
- * process runs (its id on a command line) or a file a process holds open is left. Returns what it freed.
+ * The compressed Claude session files `compressTranscripts` left that may go, oldest first: those
+ * `find` says are old enough (`older`), but for a session a process runs (its id on a command line)
+ * and a file a process holds open.
  */
-export const dropCompressedTranscripts = async (
-  root = path.join(STATE, "accounts/claude"),
-  days = COMPRESSED_KEEP_DAYS,
-) => {
+export const droppable = async (root: string, older: readonly string[]) => {
   if (!existsSync(root)) {
-    return 0
+    return []
   }
   // Real paths, as lsof names what's open (a temp folder is /private/var's).
   const real = realpathSync(root)
   const found = await run(
-    ["find", real, "-type", "f", "-path", "*/projects/*", ...PACKED_FILES, "-mtime", `+${days}`],
+    ["find", real, "-type", "f", "-path", "*/projects/*", ...PACKED_FILES, ...older],
     300_000,
   )
   const files = found.out.split("\n").filter((f) => f !== "")
   if (files.length === 0) {
-    return 0
+    return []
   }
   const live = await sessionsRun()
   // A failed listing (lsof's code is 1 whenever any process can't be read) still lists the rest;
   // none at all says nothing of what's open, so nothing goes.
   const { out: listed } = await run(["lsof", "-n", "-w", "-F", "n"], 120_000)
   if (listed.trim() === "") {
-    return 0
+    return []
   }
   const open = new Set(
     listed
@@ -845,14 +841,30 @@ export const dropCompressedTranscripts = async (
       .filter((l) => l.startsWith("n"))
       .map((l) => l.slice(1)),
   )
+  return files
+    .filter((f) => {
+      const ids = path.relative(real, f).match(SESSION_ID) ?? []
+      return !open.has(f) && !ids.some((id) => live.has(id.toLowerCase()))
+    })
+    .flatMap((f) => {
+      try {
+        const { size, mtimeMs } = statSync(f)
+        return [{ f, size, mtimeMs }]
+      } catch {
+        return []
+      }
+    })
+    .toSorted((a, b) => a.mtimeMs - b.mtimeMs)
+}
+
+/** Deletes them in turn until `enough`, told what's freed so far; returns that. */
+const drop = (files: Awaited<ReturnType<typeof droppable>>, enough: (freed: number) => boolean) => {
   let freed = 0
-  for (const f of files) {
-    const ids = path.relative(real, f).match(SESSION_ID) ?? []
-    if (open.has(f) || ids.some((id) => live.has(id.toLowerCase()))) {
-      continue
+  for (const { f, size } of files) {
+    if (enough(freed)) {
+      break
     }
     try {
-      const { size } = statSync(f)
       rmSync(f)
       freed += size
     } catch {
@@ -860,6 +872,38 @@ export const dropCompressedTranscripts = async (
     }
   }
   return freed
+}
+
+/**
+ * Old compressed Claude session files, deleted: those `droppable` untouched for `days`. Nothing reads
+ * one again: a session whose transcript is gone starts from a file Switch writes from the thread's
+ * history (claudeAdapter), and the brain keeps every turn. Returns what it freed.
+ */
+export const dropCompressedTranscripts = async (
+  root = path.join(STATE, "accounts/claude"),
+  days = COMPRESSED_KEEP_DAYS,
+) => drop(await droppable(root, ["-mtime", `+${days}`]), () => false)
+
+/** `find`'s terms for a file untouched for `days`, to the minute (`-mtime` rounds a day down). */
+export const untouched = (days: number) => ["-mmin", `+${Math.round(days * 24 * 60)}`]
+
+/**
+ * The same files sooner, once untouched for `days`, while the disk has under `least` free: the oldest
+ * first, and no more than bring it back over. What's freed counts at once: the volume shows it late.
+ */
+export const dropCompressedWhenShort = async (
+  { days, least }: { readonly days: number; readonly least: number },
+  root = path.join(STATE, "accounts/claude"),
+  room = free,
+) => {
+  const before = room()
+  if (before >= least) {
+    return 0
+  }
+  return drop(
+    await droppable(root, untouched(days)),
+    (freed) => Math.max(room(), before + freed) >= least,
+  )
 }
 
 /** What a running task may keep besides build folders (its scratch folder, its analysis outputs) before it's told to prune. */

@@ -3,7 +3,7 @@
 // low and what grew. Each is an event, so triage can wake a turn on a disk about to fill. It also
 // keeps the disk by itself (`keep`): every six hours it trims tool caches over 2 GB, clears what
 // finished work left in the temp folders and ~/scratch, removes finished tasks' worktrees (or just
-// their node_modules and build folders), deletes shut-down simulators' wallpaper snapshot caches and the copies of itself a killed Chrome left, and compresses old Claude sessions' files (a 3-day-idle session's own transcript too), deleting those compressed copies once 14 days old, and moves old outputs to another machine and those copies to an archive drive when `offload.json` says where (offload.ts, session-archive.ts); under 30 GB free it does so every half hour
+// their node_modules and build folders), deletes shut-down simulators' wallpaper snapshot caches and the copies of itself a killed Chrome left, and compresses old Claude sessions' files (a 3-day-idle session's own transcript too), deleting those compressed copies once 14 days old (sooner on a Mac short of room whose `offload.json` says so), and moves old outputs to another machine and those copies to an archive drive when `offload.json` says where (offload.ts, session-archive.ts); under 30 GB free it does so every half hour
 // and runs `make_room` toward 35 GB, long before a build's guard (19 GB) would refuse.
 import path from "node:path"
 import { Effect, Schema } from "effect"
@@ -18,6 +18,7 @@ import {
   byWork,
   compressTranscripts,
   dropCompressedTranscripts,
+  dropCompressedWhenShort,
   BUDGET,
   freedOf,
   KEEPS_BUDGET,
@@ -186,6 +187,16 @@ const archive = async () => {
   return done
 }
 
+/** Compressed session files gone sooner, where `offload.json` says so and room is still short. */
+const dropEarly = async () => {
+  const rule = offloadConfig()?.sessionsWhenShort
+  if (rule === undefined) {
+    return null
+  }
+  const least = rule.freeGiB * 1024 ** 3
+  return { ...rule, freed: await dropCompressedWhenShort({ days: rule.days, least }) }
+}
+
 const keep = async () => {
   const before = free()
   const tight = before < TIGHT
@@ -212,6 +223,7 @@ const keep = async () => {
   if (room !== null) {
     trimmed.push(...room.cleared.trimmed)
   }
+  const early = await dropEarly().catch(() => null)
   const folders = [
     ...tidied.map((t) => ({ folder: t.folder, gb: gb(t.freed) })),
     ...worktrees.map((t) => ({ folder: t.folder, gb: gb(t.freed) })),
@@ -220,6 +232,14 @@ const keep = async () => {
       : []),
     ...(dropped > 0
       ? [{ folder: "Claude session files compressed 14+ days ago, deleted", gb: gb(dropped) }]
+      : []),
+    ...(early !== null && early.freed > 0
+      ? [
+          {
+            folder: `Claude session files compressed ${early.days}+ days ago, deleted while under ${early.freeGiB} GiB free`,
+            gb: gb(early.freed),
+          },
+        ]
       : []),
     ...(archived.tars.length > 0
       ? [
