@@ -290,11 +290,11 @@ processing() {
     return 0
   fi
   echo "Waiting for Apple to process build $build_number (delivery $delivery)"
-  waited=0 status=
-  while [ "$waited" -lt 1800 ]; do
+  # By the clock, a minute an asking: of a build Apple's still at, altool says nothing till it's done with it.
+  end=$(($(date +%s) + 1800)) status=
+  while [ "$(date +%s)" -lt "$end" ]; do
     sleep 30
-    waited=$((waited + 30))
-    status=$(xcrun altool --build-status --delivery-id "$delivery" --apiKey "$key_id" --apiIssuer "$issuer" --p8-file-path "$key" --output-format json 2> /dev/null |
+    status=$(perl -e 'alarm shift; exec @ARGV' 60 xcrun altool --build-status --delivery-id "$delivery" --apiKey "$key_id" --apiIssuer "$issuer" --p8-file-path "$key" --output-format json 2> /dev/null |
       sed -n '/^{/,$p' | plutil -extract build-status raw -o - - 2> /dev/null || true)
     case $status in
       VALID)
