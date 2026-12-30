@@ -62,9 +62,9 @@ nonisolated struct Missed: Sendable {
 /// connection/supervisor.ts): jittered exponential backoff, reset after 30 s connected; a quick retry
 /// after losing a live session; a 15 s limit to connect; and on a wakeup (back in front, a network
 /// change) the live socket is asked if it's there with a new one dialed beside it, whichever answers
-/// first being the one used. In front it's asked too when it's been quiet, or leaves something sent
-/// unanswered: nothing tells of a network that's gone. A slow one isn't quiet: what's long comes in
-/// pieces.
+/// first being the one used. One still on its way gets another beside it too. In front it's asked
+/// too when it's been quiet, or leaves something sent unanswered: nothing tells of a network that's
+/// gone. A slow one isn't quiet: what's long comes in pieces.
 @MainActor
 final class Sync: NSObject, URLSessionWebSocketDelegate {
   enum Link: Equatable { case connecting, open, down }
@@ -105,8 +105,8 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   /// In front, it's asked after this long without a word, or this long with something unanswered.
   private static let quiet = 10.0
   private static let unanswered = 2.0
-  /// A dial begun longer ago than this is begun again on a wakeup: it may have gone out on a network
-  /// that's gone.
+  /// A dial begun longer ago than this gets another beside it on a wakeup: it may have gone out on a
+  /// network that's gone.
   private static let oldDial = 1.0
   /// A snapshot that replaces what's held waits this long, and until nothing sent is unanswered.
   private static let calm = 1.0
@@ -159,7 +159,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
 
   private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
   private var socket: Socket?
-  /// An open one that hasn't answered, while another is dialed: used again should it answer first.
+  /// One that hasn't answered, or hasn't opened yet, while another is dialed: used should it come first.
   private var doubted: Socket?
   /// How far the log has been read, in what's held.
   private(set) var cursor: Int?
@@ -375,7 +375,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   nonisolated func urlSession(
     _ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?
   ) {
-    MainActor.assumeIsolated { if let s = self.socket, s.task === webSocketTask { self.didOpen(s) } }
+    MainActor.assumeIsolated { for s in [self.socket, self.doubted] { if let s, s.task === webSocketTask { self.didOpen(s) } } }
   }
 
   nonisolated func urlSession(
@@ -385,12 +385,18 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     MainActor.assumeIsolated { for s in [self.socket, self.doubted] { if let s, s.task === webSocketTask { self.lost(s) } } }
   }
 
-  /// The one dialed is open: one that never answered is done with.
+  /// One dialed is open: one that never answered is done with, and any other on its way.
   private func didOpen(_ s: Socket) {
     s.opened = Date()
     s.heard = Date()
     s.limit?.cancel()
-    hushed = doubted?.settled == false ? min(hushed + 1, Self.hushedMost) : 0
+    if s === doubted {
+      retry?.cancel()
+      retry = nil
+      (socket, doubted) = (s, socket)
+    }
+    let quiet = doubted.map { $0.opened != nil && !$0.settled } ?? false
+    hushed = quiet ? min(hushed + 1, Self.hushedMost) : 0
     doubted?.close()
     doubted = nil
     Net.shared.connected()
@@ -586,6 +592,8 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     } else if let s = socket, Date().timeIntervalSince(s.dialed) <= Self.oldDial {
       expect(within: Self.silenceShows)
     } else {
+      // One dialed a while ago may be gone with its network, or about to open: it isn't begun again.
+      if doubted == nil { (doubted, socket) = (socket, nil) }
       open()
     }
     confirm()
