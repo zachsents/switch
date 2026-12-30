@@ -122,7 +122,11 @@
           was = now
           try? await Task.sleep(for: .milliseconds(100))
           let gap = Date().timeIntervalSince(last)
-          if gap > 0.6 { heard.append(String(format: "(stalled %.2f) ", gap) + Self.now) }
+          if gap > 0.6 {
+            heard.append(String(format: "(stalled %.2f) ", gap) + Self.now)
+            // Drawing those words isn't one more: on a slow Mac each would bring the next, without end.
+            try? await Task.sleep(for: .milliseconds(100))
+          }
           last = Date()
         }
       }
