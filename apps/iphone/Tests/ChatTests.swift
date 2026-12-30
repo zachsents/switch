@@ -29,6 +29,23 @@ private struct ShelfPage: View {
   }
 }
 
+/// Pages pushed as the app's own root pushes them, over one that's red.
+private struct Pages: View {
+  @Bindable var phone: Phone
+
+  var body: some View {
+    NavigationStack(path: $phone.path) {
+      Color.red.ignoresSafeArea().navigationDestination(for: Route.self) { route in
+        switch route {
+        case .space(let id): SpaceView(phone: phone, id: id)
+        case .thread(let id): ThreadView(phone: phone, id: id)
+        default: EmptyView()
+        }
+      }
+    }
+  }
+}
+
 /// Where a chat stands as lines come in above and below what's in view, as it's opened, sent about and left
 /// alone, by what's on its screen in every frame; and a task's page, which is drawn by the same column.
 @MainActor final class ChatTests: XCTestCase {
@@ -45,18 +62,39 @@ private struct ShelfPage: View {
     window.isHidden = true
     window.rootViewController = nil
     phone.chatAt[HOME] = nil
+    phone.path = []
     phone.brain.reset()
   }
 
   /// `count` lines, the user's and the agent's, a minute apart from `first` on: a word or two each, or of
   /// all lengths.
-  private func lines(_ first: Int, _ count: Int, long: Bool = false, more: String = "") -> [JSON] {
+  private func lines(_ first: Int, _ count: Int, long: Bool = false, more: String = "", in space: String = HOME) -> [JSON] {
     (first..<first + count).map { n in
       [
         "seq": .number(Double(n)), "time": .number(time(n)), "who": .string(n % 2 == 0 ? "user" : "agent"),
-        "text": .string("Lemon \(n)" + String(repeating: " and garden", count: long ? n * 7 % 31 : 0) + more), "home": .string(HOME),
+        "text": .string("Lemon \(n)" + String(repeating: " and garden", count: long ? n * 7 % 31 : 0) + more), "home": .string(space),
       ]
     }
+  }
+
+  /// A task's transcript: what it said, and its steps.
+  private func items(_ first: Int, _ count: Int) -> [JSON] {
+    (first..<first + count).map { n in
+      let seq = JSON.number(Double(n))
+      switch n % 5 {
+      case 0: return ["seq": seq, "turn": "t", "kind": "text", "text": .string("Lemon \(n)" + String(repeating: " and garden", count: n * 7 % 60))]
+      case 1, 3: return ["seq": seq, "turn": "t", "kind": "tool", "id": .string("c\(n)"), "name": "Bash", "input": ["description": .string("Water \(n)")]]
+      default: return ["seq": seq, "turn": "t", "kind": "result", "id": .string("c\(n - 1)"), "output": "done"]
+      }
+    }
+  }
+
+  /// A task at work, on these.
+  private func task(_ items: [JSON]) -> JSON {
+    [
+      "id": "task-1", "parent": .string("space:\(HOME)"), "title": "Count the lemons", "status": "running", "turn": "t", "opened": 1,
+      "home": .string(HOME), "since": 10, "items": .array(items),
+    ]
   }
 
   private func time(_ line: Int) -> Double { 1_798_000_000_000 + Double(line) * 60_000 }
@@ -79,11 +117,10 @@ private struct ShelfPage: View {
       ]))
   }
 
+  private func scrolls(_ view: UIView) -> [UIScrollView] { (view as? UIScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
+
   /// The page, once there is one.
-  private var page: UIScrollView? {
-    func scrolls(_ view: UIView) -> [UIScrollView] { (view as? UIScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
-    return scrolls(window).max { $0.frame.height < $1.frame.height }
-  }
+  private var page: UIScrollView? { scrolls(window).max { $0.frame.height < $1.frame.height } }
 
   /// Once it's stood still for a second: lines are made a few at a time.
   @discardableResult private func atRest() async throws -> UIScrollView {
@@ -121,8 +158,11 @@ private struct ShelfPage: View {
 
   /// What's on its screen, but for its scroll bar and the shade at its top: a number for each row of pixels.
   private func look(_ page: UIScrollView, new: Bool = false) throws -> [Int] {
-    var at = page.convert(page.bounds, to: window)
-    at = CGRect(x: at.minX, y: at.minY + 100, width: at.width - 40, height: at.height - 100)
+    let at = page.convert(page.bounds, to: window)
+    return try look(CGRect(x: at.minX, y: at.minY + 100, width: at.width - 40, height: at.height - 100), new: new)
+  }
+
+  private func look(_ at: CGRect, new: Bool = false) throws -> [Int] {
     let format = UIGraphicsImageRendererFormat()
     format.scale = 1
     format.opaque = true
@@ -158,7 +198,8 @@ private struct ShelfPage: View {
     }
     // Half of what a point's move makes of it.
     let near = zip(a, a.dropFirst()).reduce(0) { $0 + abs($1.0 - $1.1) } / a.count / 2
-    return apart(0) <= near ? 0 : (-300...300).first { apart($0) <= near }
+    let far = min(300, a.count - 1, b.count - 1)
+    return apart(0) <= near ? 0 : (-far...far).first { apart($0) <= near }
   }
 
   /// Where what was in view stands in each frame of a second and a half after a change, from where it was.
@@ -172,6 +213,54 @@ private struct ShelfPage: View {
       off.insert(moved(was, try look(page)))
     }
     return off
+  }
+
+  /// A page pushed on what's held has its last lines on it from the first of it that's seen, and they stay where they are
+  /// as the others come in over them: it slid in blank. It's counted as there (`Phone.showing`) once they are.
+  func testComesUpOnItsLastLines() async throws {
+    UIView.setAnimationsEnabled(false)
+    defer { UIView.setAnimationsEnabled(true) }
+    for route in [Route.space("garden"), .thread("task-1")] {
+      phone.brain.hold(
+        1000,
+        Snapshot([
+          "spaces": [["id": .string(HOME), "name": "Home"], ["id": "garden", "name": "Garden", "parent": .string(HOME)]],
+          "threads": [task(items(1180, 20))], "backgroundJobs": [], "actions": [],
+          "chats": [["space": "garden", "lines": .array(lines(100, 50, long: true, in: "garden")), "more": true]],
+        ]))
+      window.rootViewController = UIHostingController(rootView: Pages(phone: phone))
+      try await Task.sleep(for: .milliseconds(500))
+      let screen = CGRect(x: 0, y: 0, width: window.bounds.width - 40, height: window.bounds.height)
+      let under = try look(screen)
+      phone.open(route)
+      var (looks, there): ([[Int]], [Bool]) = ([], [])
+      for _ in 0..<90 {
+        await Frames.pass(1)
+        looks.append(try look(screen))
+        there.append(phone.showing)
+      }
+      try await atRest()
+      // Its end, over the box: its column is the tallest of all that's scrolled there.
+      let column = try XCTUnwrap(scrolls(window).max { $0.contentSize.height < $1.contentSize.height })
+      let box = Int(column.convert(column.bounds, to: window).maxY)
+      let end = box - 120..<box
+      let last = Array(try look(screen)[end])
+      XCTAssertGreaterThan(Set(last).count, 20, "nothing's drawn at the end of \(route)")
+      // In each frame: the red page still, its last lines where they stay, nothing, or something else.
+      let seen = looks.map { rows -> Character in
+        let now = Array(rows[end])
+        if zip(now, under[end]).allSatisfy({ abs($0 - $1) < $1 / 10 }) { return "r" }
+        return moved(last, now) == 0 ? "l" : Set(now).count < 3 ? "0" : "x"
+      }
+      let up = try XCTUnwrap(seen.firstIndex { $0 != "r" }, "\(route) never came up")
+      XCTAssertEqual(Set(seen[up...]), ["l"], "\(route) came up without its last lines: \(String(seen))")
+      let counted = try XCTUnwrap(there.firstIndex(of: true), "\(route) was never counted as there")
+      let drawn = try XCTUnwrap(seen.firstIndex(of: "l"), "\(route)'s last lines never came: \(String(seen))")
+      XCTAssertLessThanOrEqual(drawn, counted + 2, "\(route) was counted as there before it was: \(String(seen))")
+      window.rootViewController = nil
+      phone.path = []
+      phone.brain.reset()
+    }
   }
 
   /// Opened on what it last held and given what it missed, whenever that comes, it's at its end, and kept
@@ -324,28 +413,12 @@ private struct ShelfPage: View {
   /// A task opened on nothing, or on its last few steps, its transcript in at any moment after: at its end,
   /// with nothing bare, and kept there as it works. Once in three it stood past its end, on nothing.
   func testATaskOpensAtItsEnd() async throws {
-    func items(_ first: Int, _ count: Int) -> [JSON] {
-      (first..<first + count).map { n in
-        let seq = JSON.number(Double(n))
-        switch n % 5 {
-        case 0: return ["seq": seq, "turn": "t", "kind": "text", "text": .string("Lemon \(n)" + String(repeating: " and garden", count: n * 7 % 60))]
-        case 1, 3: return ["seq": seq, "turn": "t", "kind": "tool", "id": .string("c\(n)"), "name": "Bash", "input": ["description": .string("Water \(n)")]]
-        default: return ["seq": seq, "turn": "t", "kind": "result", "id": .string("c\(n - 1)"), "output": "done"]
-        }
-      }
-    }
-    func row(_ items: [JSON]) -> JSON {
-      [
-        "id": "task-1", "parent": .string("space:\(HOME)"), "title": "Count the lemons", "status": "running", "turn": "t", "opened": 1,
-        "home": .string(HOME), "since": 10, "items": .array(items),
-      ]
-    }
     for on in [0, 10] {
       var (astray, blank): ([Int], [Int]) = ([], [])
       for wait in [0, 50, 150, 300, 600, 1000] {
         phone.brain.hold(
           2000,
-          Snapshot(["spaces": [["id": .string(HOME), "name": "Home"]], "threads": [row(items(1200 - on, on))], "backgroundJobs": []]))
+          Snapshot(["spaces": [["id": .string(HOME), "name": "Home"]], "threads": [task(items(1200 - on, on))], "backgroundJobs": []]))
         window.rootViewController = UIHostingController(rootView: ThreadView(phone: phone, id: "task-1"))
         try await Task.sleep(for: .milliseconds(wait))
         phone.brain.addThreadPage("task-1", ["items": .array(items(1000, 200)), "more": true], before: .max)
