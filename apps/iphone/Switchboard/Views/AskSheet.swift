@@ -45,7 +45,7 @@ struct DecidedCard: View {
 
   var body: some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 0) {
+      VStack(alignment: .leading, spacing: 0) {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           AskEnding(item: item)
           Text(item.title).font(SIS.text(17, weight: .semibold)).foregroundStyle(SIS.ink)
@@ -112,11 +112,9 @@ struct AskCard: View {
   @State private var failure: String?
   @State private var sending = false
 
-  // Defer whole sections below the fold, not individual paragraphs: the answer controls
-  // follow an already measured body. Drafts and Undo belong to the card, not a visible row.
   var body: some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 0) {
+      VStack(alignment: .leading, spacing: 0) {
         Text(item.title)
           .font(SIS.text(17, weight: .semibold)).foregroundStyle(SIS.ink)
           .padding(.horizontal, SIS.inset).padding(.top, 20).padding(.bottom, 10)
