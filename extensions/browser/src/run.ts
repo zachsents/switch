@@ -13,7 +13,8 @@ import { isJson } from "./chrome.ts"
 import { redactUrl, secretText } from "./guard.ts"
 import { done, hold, str } from "./common.ts"
 import type { Decide, Done } from "./common.ts"
-import { attachFiles, realFile } from "./ops.ts"
+import { withFiles } from "./files.ts"
+import { attachFiles } from "./ops.ts"
 import { describe, line, loosely, parseKey } from "./tab.ts"
 import type { Element, Snapshot, Tab } from "./tab.ts"
 import { CallerError } from "./caller-error.ts"
@@ -520,8 +521,12 @@ const pairs = (v: unknown) =>
     ),
   )
 
-/** A routine goal, run to its end; says where the tab ended up and the steps it took. */
-export const run = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
+const running = async (
+  tab: Tab,
+  args: Json,
+  decide: Decide,
+  files: Readonly<Record<string, string>>,
+): Promise<Done> => {
   const goal = str(args.goal).trim()
   if (goal === "") {
     throw new CallerError("run needs a goal")
@@ -536,11 +541,6 @@ export const run = async (tab: Tab, args: Json, decide: Decide): Promise<Done> =
   if (Object.keys(facts).length === 0) {
     facts = quoted(goal)
   }
-  const files = Object.fromEntries(
-    await Promise.all(
-      Object.entries(pairs(args.files)).map(async ([n, p]) => [n, await realFile(p)] as const),
-    ),
-  )
   const maxSteps = Math.min(
     Math.max(typeof args.max_steps === "number" ? args.max_steps : 12, 1),
     40,
@@ -574,4 +574,19 @@ export const run = async (tab: Tab, args: Json, decide: Decide): Promise<Done> =
     text += `In view:\n${seen}`
   }
   return done(text)
+}
+
+/** A routine goal, run to its end; says where the tab ended up and the steps it took. */
+export const run = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
+  const given = Object.entries(pairs(args.files))
+  return await withFiles(
+    given.map(([, p]) => p),
+    async (paths) =>
+      await running(
+        tab,
+        args,
+        decide,
+        Object.fromEntries(given.map(([name], i) => [name, paths[i] ?? ""])),
+      ),
+  )
 }
