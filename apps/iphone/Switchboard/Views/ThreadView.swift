@@ -23,7 +23,7 @@ struct ThreadView: View {
         Tabs(steps: $steps)
       }
       if !posts.isEmpty && !steps {
-        TaskFeed(phone: phone, posts: posts)
+        TaskFeed(phone: phone, posts: posts).onAppear { phone.made(id) }
       } else {
         Transcript(phone: phone, id: id, ink: ink)
       }
@@ -105,6 +105,7 @@ private struct Transcript: View {
     .scrollDismissesKeyboard(.interactively)
     // Before they're scrolled up to.
     .older(before: wants(all) ? all.first?.id ?? 0 : nil) { phone.olderItems(id) }
+    .onAppear { phone.made(id) { [weak scroller] in scroller?.shown ?? (false, false) } }
   }
 
   @ViewBuilder private func block(_ b: Block) -> some View {

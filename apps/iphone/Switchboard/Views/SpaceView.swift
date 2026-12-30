@@ -97,6 +97,7 @@ struct SpaceView: View {
       }
     }
     .background(SIS.paper)
+    .onAppear { phone.made(id) }
   }
 
   private var widgets: some View {

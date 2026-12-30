@@ -606,22 +606,40 @@ final class Phone {
 
   // MARK: Going places
 
-  /// Whether the page in front has something to show: the chat of its space, its thread's transcript.
-  var showing: Bool {
-    guard brain.ready else { return false }
-    return switch path.last {
-    case nil: brain.chats[HOME] != nil
-    case .space(let id): brain.chats[id] != nil
-    case .thread(let id): brain.threads[id].map { $0.loaded || !$0.items.isEmpty } ?? false
-    case .memory, .system: true
-    }
+  /// How much of the page of each space and thread is drawn, some of it and all that's in view, once it's made.
+  @ObservationIgnored private var pages: [String: () -> (some: Bool, all: Bool)] = [:]
+
+  /// The page of a space, or a thread, comes up: on its lines, which say how many of them there are, or on what's drawn whole.
+  func made(_ page: String, _ shown: @escaping () -> (some: Bool, all: Bool) = { (true, true) }) {
+    pages[page] = shown
+    Net.shared.look()
   }
+
+  /// Whether the page in front has something on it: the chat of its space, its thread's transcript. Drawn, not only
+  /// held: a page that slid in blank was counted as there.
+  var showing: Bool { shown.some }
 
   /// Whether that's all of it, as the core has it now: a transcript is paged in as it's opened.
   var whole: Bool {
-    guard current else { return false }
-    guard case .thread(let id) = path.last else { return showing }
+    guard current, shown.all else { return false }
+    guard case .thread(let id) = path.last else { return true }
     return brain.threads[id]?.loaded == true
+  }
+
+  private var shown: (some: Bool, all: Bool) {
+    guard brain.ready else { return (false, false) }
+    let (page, bare): (String, Bool)
+    switch path.last {
+    case .memory, .system: return (true, true)
+    case .thread(let id):
+      guard let t = brain.threads[id], t.loaded || !t.items.isEmpty else { return (false, false) }
+      (page, bare) = (id, t.items.isEmpty)
+    case nil, .space:
+      guard let chat = brain.chats[here] else { return (false, false) }
+      (page, bare) = (here, chat.lines.isEmpty)
+    }
+    // Where nothing's been said there's no line to come.
+    return bare ? (true, true) : pages[page]?() ?? (false, false)
   }
 
   /// The space the page in front is in.

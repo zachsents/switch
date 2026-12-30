@@ -35,13 +35,20 @@ import SwiftUI
   /// The page it's on has slid in.
   @ObservationIgnored private var settled = false
 
-  /// Made at once as it opens, in a frame of their own: on the phone, a launch's first open spent a 217 ms
+  /// Made at once as it opens, in the page's own first frame: on the phone, a launch's first open spent a 217 ms
   /// frame on 16, 120 ms in.
   private static var few: Int { 4 }
-  /// A screenful, about.
+  /// A screenful, about: in rows, and in points.
   private static var page: Int { 8 }
+  private static var tall: CGFloat { 700 }
 
   var atEnd: Bool { held == .end }
+
+  /// How much of it's there: a line, laid out on a page that's up, so on screen a frame or two from then; each one in view.
+  var shown: (some: Bool, all: Bool) {
+    let some = !laid.made.isEmpty
+    return (some, some && missing(laid, y, Set(laid.made)).seen.isEmpty)
+  }
 
   // MARK: Where it stands
 
@@ -109,6 +116,8 @@ import SwiftUI
     if held == .end, !touched, !flying { mark = y }
     look()
     more()
+    // What the user waited to see may be there now.
+    Net.shared.look()
   }
 
   /// Moved, by a finger, or UIKit's own hand.
@@ -174,11 +183,11 @@ import SwiftUI
   // MARK: Which rows are made
 
   /// Each row's height, as it was or about, and the ones to make now.
-  func plan(_ ids: [ID], _ margins: EdgeInsets, about: (Int) -> CGFloat) -> (heights: [CGFloat], made: [Int], begun: Bool) {
+  func plan(_ ids: [ID], _ margins: EdgeInsets, about: (Int) -> CGFloat) -> (heights: [CGFloat], made: [Int]) {
     let (turn, _) = (turn, held)
     let known = book.heights
     let heights = ids.indices.map { known[ids[$0]] ?? about($0).rounded(.up) }
-    guard turn > 0, let view, view.bounds.height > 0 else { return (heights, [], false) }
+    guard turn > 0, let view, view.bounds.height > 0 else { return (heights, first(ids, heights)) }
     let new = Laid(ids, heights, foot: book.foot, margins)
     let (y, high) = (place(new), view.bounds.height)
     // Those there are stay, unless they're far off.
@@ -187,7 +196,19 @@ import SwiftUI
     var made = Set(kept.filter { was.contains(ids[$0]) })
     let (seen, near) = missing(new, y, made)
     made.formUnion(seen.isEmpty ? near.prefix(touched ? 1 : 2) : seen.prefix(made.count < Self.page || flying ? Self.few : .max))
-    return (heights, made.sorted(), true)
+    return (heights, made.sorted())
+  }
+
+  /// The rows its page comes up on, with no view yet to say what's in view: the few it's kept by, no more than a
+  /// screenful. With none till a frame of their own, the page slid in blank.
+  private func first(_ ids: [ID], _ heights: [CGFloat]) -> [Int] {
+    if case .row(let id) = held, let i = ids.firstIndex(of: id) { return Array(max(0, i - 1)..<min(ids.count, i + Self.few - 1)) }
+    var (from, high) = (ids.count, CGFloat(0))
+    while from > 0, ids.count - from < Self.few, high < Self.tall {
+      from -= 1
+      high += heights[from]
+    }
+    return Array(from..<ids.count)
   }
 
   /// The rows there's no view for: those in view, the nearest to what it's kept by first; if none, those a
