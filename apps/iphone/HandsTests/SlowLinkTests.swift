@@ -95,11 +95,14 @@ import XCTest
   private func titled(_ name: String) -> XCUIElement { app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", name)).firstMatch }
 
   /// The app may do what it asks iOS for: notifications once it's paired, the photos as they're first looked at.
-  private func allow(within seconds: TimeInterval = 10) {
+  /// False when it hasn't asked by then.
+  @discardableResult
+  private func allow(within seconds: TimeInterval = 10) -> Bool {
     let key = home.buttons.matching(NSPredicate(format: "label IN {'Allow', 'Allow Full Access'}")).firstMatch
-    guard key.waitForExistence(timeout: seconds) else { return }
+    guard key.waitForExistence(timeout: seconds) else { return false }
     key.tap()
     _ = key.waitForNonExistence(timeout: 3)
+    return true
   }
 
   func testOneBar() async throws {
@@ -108,16 +111,22 @@ import XCTest
     bench = at
     app.launchArguments = ["-open", try await ask("pair")]
     app.launch()
-    allow()
+    var asked = allow()
     try await front()
     app.launchArguments = []
+    // The one it sends below, if there's one in the simulator's library.
+    let photo = try await ask("photo") == "in"
+    // On a slow Mac iOS has come late to its question about notifications, which it asks as the app's
+    // launched: over a scene it ends what the app times, and holds the Home key.
+    for _ in 0..<3 where !asked {
+      try await front(anew: true)
+      asked = allow(within: 20)
+    }
     try await front(anew: true)
     XCTAssertFalse(app.buttons["Pair"].exists, "It kept no pairing")
     try await leave()
     try await ask("quiet")
 
-    // The one it sends below, in the phone's library.
-    try await ask("photo")
     for round in 0..<(given["ROUNDS"].flatMap { Int($0) } ?? 3) {
       app.terminate()
       try await ask("forget")
@@ -171,17 +180,19 @@ import XCTest
       let sent = app.staticTexts[words].firstMatch
       XCTAssert(sent.waitForExistence(timeout: 15) && sent.isHittable, "Missing the latest message: " + words)
       picture("Back after the drop")
-      try await scene("a photo, cut off part way") {
-        tap(app.buttons["Attach"])
-        allow(within: 3)
-        tap(app.buttons["Photo"].firstMatch)
-        tap(app.buttons["Add 1"])
-        let added = Date()
-        try await send("On the trail", waits: false)
-        try await Task.sleep(for: .seconds(30 - Date().timeIntervalSince(added)))
-        try await ask("cut")
-        try await ask("landed", "On the trail")
-        try await ask("took", "\(Int(Date().timeIntervalSince(added) * 1000))")
+      if photo {
+        try await scene("a photo, cut off part way") {
+          tap(app.buttons["Attach"])
+          allow(within: 3)
+          tap(app.buttons["Photo"].firstMatch)
+          tap(app.buttons["Add 1"])
+          let added = Date()
+          try await send("On the trail", waits: false)
+          try await Task.sleep(for: .seconds(30 - Date().timeIntervalSince(added)))
+          try await ask("cut")
+          try await ask("landed", "On the trail")
+          try await ask("took", "\(Int(Date().timeIntervalSince(added) * 1000))")
+        }
       }
 
       app.terminate()

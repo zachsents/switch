@@ -1,7 +1,6 @@
 // The `act` tool: exact control of a session's tab, one op or a list of them (`steps`), each saying
 // where the tab is after it. Ported from Switchboard's ops.rs.
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
 import path from "node:path"
 
 import { Rejected } from "switch-ext-kit"
@@ -9,8 +8,10 @@ import { Rejected } from "switch-ext-kit"
 import * as chrome from "./chrome.ts"
 import type { Json } from "./chrome.ts"
 import { isJson } from "./chrome.ts"
+import { UPLOAD_GROUP, chosenInput, dropFiles, setFiles } from "./attach.ts"
 import { browserFills, done, hold, nowOn, num, str, whatAt } from "./common.ts"
 import type { Decide, Done } from "./common.ts"
+import { expand, withFiles } from "./files.ts"
 import { redact, redactUrl, refusal, secretText } from "./guard.ts"
 import { heldTabs } from "./held-tabs.ts"
 import { fillSecret } from "./secrets.ts"
@@ -84,8 +85,6 @@ export const need = (args: Json, name: string, op: string) => {
   }
   return v
 }
-
-export const expand = (p: string) => (p.startsWith("~") ? path.join(homedir(), p.slice(1)) : p)
 
 /** Text cut to what fits a tool result. */
 export const cut = (text: string) =>
@@ -488,66 +487,68 @@ const wait = async (tab: Tab, args: Json) => {
 
 /**
  * Attaches files to the file input behind element `n`, without a file picker: the input itself (or
- * the one it labels or holds), else the picker pressing it opens, caught by the debugger, else the
- * page's only file input. Files already attached aren't attached again.
+ * the one it labels or holds), else the picker pressing it opens, caught by the debugger, else a drop
+ * on it when it takes one, else the page's only file input. Files already attached aren't attached
+ * again.
  */
 export const attachFiles = async (tab: Tab, n: number, paths: readonly string[]) => {
-  const names = paths.map((p) => p.split("/").at(-1) ?? p)
-  const input = await tab.fileInput(n, false)
-  if (input !== null) {
-    const had = await tab.attached(input)
-    if (names.every((name) => had.includes(name))) {
-      return `already attached ${names.join(", ")} to [${n}].`
-    }
-    await tab.cdp("DOM.setFileInputFiles", { files: paths, objectId: input })
-    return `attached ${names.join(", ")} to [${n}].`
-  }
-  tab.log.chooser = null
-  await tab.clickAt(await tab.point(n))
-  const deadline = Date.now() + 4000
-  const chooser = () => tab.log.chooser
-  while (Date.now() < deadline) {
-    const opened = chooser()
-    if (opened !== null) {
-      tab.log.chooser = null
-      if (opened.mode === "selectSingle" && paths.length > 1) {
-        throw new CallerError("This picker takes one file")
+  const names = paths.map((p) => path.basename(p))
+  const send = async (method: string, params: Json) => await tab.cdp(method, params)
+  try {
+    const input = await tab.fileInput(n, false)
+    if (input !== null) {
+      const had = await tab.attached(input)
+      if (names.every((name) => had.includes(name))) {
+        return `already attached ${names.join(", ")} to [${n}].`
       }
-      await tab.cdp("DOM.setFileInputFiles", { files: paths, backendNodeId: opened.backendNodeId })
-      return `attached ${names.join(", ")} through the picker [${n}] opens.`
+      await setFiles(send, input, paths)
+      return `attached ${names.join(", ")} to [${n}].`
     }
-    await Bun.sleep(100)
+    tab.log.chooser = null
+    await tab.clickAt(await tab.point(n))
+    const deadline = Date.now() + 4000
+    const chooser = () => tab.log.chooser
+    while (Date.now() < deadline) {
+      const opened = chooser()
+      if (opened !== null) {
+        tab.log.chooser = null
+        await setFiles(send, await chosenInput(send, opened), paths)
+        return `attached ${names.join(", ")} through the picker [${n}] opens.`
+      }
+      await Bun.sleep(100)
+    }
+    if (await dropFiles(send, await tab.node(n), paths)) {
+      return `attached ${names.join(", ")} by dropping on [${n}].`
+    }
+    const loose = await tab.fileInput(n, true)
+    if (loose === null) {
+      throw new CallerError(
+        `There's no file input behind [${n}], pressing it opened no file picker, and it takes no dropped files`,
+      )
+    }
+    await setFiles(send, loose, paths)
+    return `attached ${names.join(", ")} to the page's file input.`
+  } finally {
+    if (tab.log.dialog === null) {
+      await tab.cdp("Runtime.releaseObjectGroup", { objectGroup: UPLOAD_GROUP }).catch(() => null)
+    }
   }
-  const loose = await tab.fileInput(n, true)
-  if (loose === null) {
-    throw new CallerError(
-      `There's no file input behind [${n}], and pressing it opened no file picker`,
-    )
-  }
-  await tab.cdp("DOM.setFileInputFiles", { files: paths, objectId: loose })
-  return `attached ${names.join(", ")} to the page's file input.`
-}
-
-/** A file's real path, or why not. */
-export const realFile = async (p: string) => {
-  const full = path.resolve(expand(p))
-  if (!(await Bun.file(full).exists())) {
-    throw new CallerError(`No file at ${p}`)
-  }
-  return full
 }
 
 const upload = async (tab: Tab, args: Json) => {
   const n = await elementOf(tab, args, "upload")
   const given = Array.isArray(args.paths) ? args.paths.filter((p) => typeof p === "string") : []
   if (given.length === 0) {
-    throw new CallerError("upload needs paths: absolute paths of files on this Mac")
+    throw new CallerError(
+      "upload needs paths: absolute paths of files on this Mac, or <machine>:<path> on another",
+    )
   }
-  const paths = await Promise.all(given.map(realFile))
-  const since = Date.now()
-  const said = await attachFiles(tab, n, paths)
-  await tab.settle(since)
-  return done(`${said}\n${await nowOn(tab)}`)
+  return await withFiles(given, async (paths) => {
+    const since = Date.now()
+    const said = await attachFiles(tab, n, paths)
+    await tab.settle(since)
+    return done(`${said}\n${await nowOn(tab)}`)
+  })
 }
 
 const network = async (tab: Tab, args: Json) => {

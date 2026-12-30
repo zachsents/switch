@@ -6,6 +6,7 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 
+import { UPLOAD_GROUP } from "./attach.ts"
 import * as chrome from "./chrome.ts"
 import { ScriptError } from "./script-error.ts"
 import type { Json } from "./chrome.ts"
@@ -882,20 +883,35 @@ export class Tab {
     return { data, ...at.size, region: at.region, viewport: at.viewport }
   }
 
-  /** The `<input type=file>` behind element `n`, as a debugger handle (`loose`: or the page's only one). */
-  async fileInput(n: number, loose: boolean) {
+  /** What a page script call returns, as a debugger handle; null when it's no object. */
+  private async handle(call: string) {
     this.noDialog()
     const world = await this.worldId()
     const reply = await this.cdp("Runtime.evaluate", {
-      expression: `globalThis.__switch.fileInput(${n}, ${this.known(n)}, ${loose})`,
+      expression: `globalThis.__switch.${call}`,
       contextId: world,
       returnByValue: false,
+      objectGroup: UPLOAD_GROUP,
     })
     if (isJson(reply.exceptionDetails)) {
       throw pageFailure(reply.exceptionDetails)
     }
     const result = isJson(reply.result) ? reply.result : {}
     return typeof result.objectId === "string" ? result.objectId : null
+  }
+
+  /** The `<input type=file>` behind element `n`, as a debugger handle (`loose`: or the page's only one). */
+  async fileInput(n: number, loose: boolean) {
+    return await this.handle(`fileInput(${n}, ${this.known(n)}, ${loose})`)
+  }
+
+  /** Element `n` itself, as a debugger handle. */
+  async node(n: number) {
+    const id = await this.handle(`resolve(${n}, ${this.known(n)})`)
+    if (id === null) {
+      throw new Error(`No element ${n}`)
+    }
+    return id
   }
 
   /** The names of the files a file input holds now. */
