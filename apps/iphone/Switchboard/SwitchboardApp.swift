@@ -31,6 +31,7 @@ struct SwitchboardApp: App {
       #endif
     }
     .onChange(of: phase) { _, now in
+      AskWindow.shared.front.phase = now
       switch now {
       case .active:
         Trail.shared.note("active")
@@ -337,6 +338,7 @@ final class Phone {
     Last.forget()
     path = []
     finding = false
+    asking = nil
     pairing.cancel()
   }
 

@@ -29,36 +29,12 @@ struct RootView: View {
         }
     }
     .tint(SIS.ink)
-    // A reply's citation of another space's exchange (switch://space/<id>?seq=…) opens that space,
-    // and a link to a page here (switchboard://space/<id>, thread/<id>, item/<id>, or a bare id the
-    // agent linked: `[the ask](i-…)`) opens it.
-    .environment(\.openURL, OpenURLAction { url in
-      if url.scheme == "switchboard" {
-        phone.open(url: url)
-        return .handled
-      }
-      if url.scheme == nil, !url.relativeString.isEmpty, !url.relativeString.contains("/"),
-        let own = URL(string: "switchboard://id/\(url.relativeString)")
-      {
-        phone.open(url: own)
-        return .handled
-      }
-      guard url.scheme == "switch", url.host() == "space" else { return .systemAction }
-      let id = url.pathComponents.dropFirst().first ?? ""
-      if id.isEmpty { return .discarded }
-      phone.path.append(.space(id))
-      return .handled
-    })
+    .background { AskOpener(phone: phone) }
+    .environment(\.openURL, phone.links)
     .sheet(isPresented: $phone.finding) {
       PaletteView(phone: phone)
         .sheetNamed("find")
         .presentationDetents([.large])
-        .presentationCornerRadius(SIS.radius)
-    }
-    .sheet(item: Binding(get: { phone.asking.map(AskSheet.Asking.init) }, set: { phone.asking = $0?.id })) { asking in
-      AskSheet(phone: phone, id: asking.id)
-        .sheetNamed("ask")
-        .presentationDetents([.medium, .large])
         .presentationCornerRadius(SIS.radius)
     }
     .fullScreenCover(item: Binding(get: { phone.portal.map(PortalScreen.Showing.init) }, set: { phone.portal = $0?.id })) { showing in
@@ -68,6 +44,31 @@ struct RootView: View {
       PassSheet(phone: phone, serial: serial.id)
         .presentationDetents([.height(220)])
         .presentationCornerRadius(SIS.radius)
+    }
+  }
+}
+
+extension Phone {
+  /// A reply's citation of another space's exchange (switch://space/<id>?seq=…) opens that space,
+  /// and a link to a page here (switchboard://space/<id>, thread/<id>, item/<id>, or a bare id the
+  /// agent linked: `[the ask](i-…)`) opens it.
+  var links: OpenURLAction {
+    OpenURLAction { [self] url in
+      if url.scheme == "switchboard" {
+        open(url: url)
+        return .handled
+      }
+      if url.scheme == nil, !url.relativeString.isEmpty, !url.relativeString.contains("/"),
+        let own = URL(string: "switchboard://id/\(url.relativeString)")
+      {
+        open(url: own)
+        return .handled
+      }
+      guard url.scheme == "switch", url.host() == "space" else { return .systemAction }
+      let id = url.pathComponents.dropFirst().first ?? ""
+      if id.isEmpty { return .discarded }
+      path.append(.space(id))
+      return .handled
     }
   }
 }
