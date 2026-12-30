@@ -647,6 +647,14 @@ step measure-after
 date +%s >"$S/backup-last"
 prune
 step repository
+# Short of room: less than two fifths of the cap and the live brain once more, since the next run
+# writes a whole copy of it beside the snapshots before it drops anything. With the fifths alone the
+# repository kept what the folder had dropped until 26 GB were left, and the next nightly's copy,
+# with a deploy beside it, took the disk to 14 GB (Dec 29).
+repo_short() { [ "$(host_free)" -lt $((CAP * 2 / 5 + $(size "$S/brain.db") / 1024)) ]; }
+# A pull's view (above) links every pack: what a prune drops gives no room back until the pull ends,
+# and what it rewrites takes more. One over a day old is a killed pull's.
+pulling() { [ -n "$(find "$DEST" -maxdepth 1 -name '.pull-*' -mmin -1440 2>/dev/null)" ]; }
 if [ "$OS" != Darwin ]; then
   # The repository forgets what the folder dropped, and gives back its room weekly, or once the disk
   # is short of it. A killed run's lock is cleared first (unlock takes only stale ones; backup.lock
@@ -664,7 +672,7 @@ for s in json.load(sys.stdin): print(s["short_id"], (s.get("tags") or [""])[0])'
     restic -r "$REPO" forget -q $gone </dev/null >/dev/null 2>"$work/restic.err" ||
       say "the repository couldn't forget what the folder dropped: $(why "$work/restic.err")"
   fi
-  if [ "$(date +%u)" = 7 ] || [ "$(host_free)" -lt $((CAP * 2 / 5)) ]; then
+  if [ "$(date +%u)" = 7 ] || { repo_short && ! pulling; }; then
     restic -r "$REPO" prune -q </dev/null >/dev/null 2>"$work/restic.err" ||
       say "the repository's prune failed: $(why "$work/restic.err")"
   fi
