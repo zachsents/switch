@@ -14,6 +14,7 @@ import type { Database } from "bun:sqlite"
 import { spentByAccount } from "@switch/agent"
 import { allSpaces, seqAt, saidSql } from "@switch/brain"
 
+import { HELD } from "./hooks.ts"
 import { field, jsonOf, text } from "./json.ts"
 import { repeats } from "./said.ts"
 import { SENSED } from "./surprise.ts"
@@ -228,22 +229,30 @@ const repeated = (calls: readonly Call[], d: Days) => {
   return { top, sequences }
 }
 
-/** Per tool: calls, latency to its result, errors; the slowest and the failing. */
+/**
+ * Per tool: calls, latency to its result, errors; the slowest and the failing. A call held for a
+ * memory (hooks.ts) never ran, so it's no failure: it's counted apart.
+ */
 const tools = (db: Database, calls: readonly Call[], d: Days) => {
   const results = new Map(
     db
-      .query<{ time: number; id: string | null; error: string | null }, [number]>(
+      .query<
+        { time: number; id: string | null; error: string | null; held: number | null },
+        [string, number]
+      >(
         `SELECT time, json_extract(payload, '$.id') AS id,
            CASE WHEN json_extract(payload, '$.error') = 1
-             THEN substr(json_extract(payload, '$.output'), 1, 300) END AS error
+             THEN substr(json_extract(payload, '$.output'), 1, 300) END AS error,
+           CASE WHEN json_extract(payload, '$.error') = 1
+             THEN instr(json_extract(payload, '$.output'), ?) > 0 END AS held
          FROM events WHERE type = 'turn.result' AND seq >= ?`,
       )
-      .all(d.before)
+      .all(HELD, d.before)
       .map((r) => [r.id ?? "", r]),
   )
   const of = new Map<
     string,
-    Record<"now" | "before", { ms: number[]; errors: number }> & { last: string }
+    Record<"now" | "before", { ms: number[]; errors: number; held: number }> & { last: string }
   >()
   for (const c of calls) {
     const r = results.get(c.id)
@@ -251,11 +260,16 @@ const tools = (db: Database, calls: readonly Call[], d: Days) => {
       continue
     }
     const t = of.get(c.tool) ?? {
-      now: { ms: [], errors: 0 },
-      before: { ms: [], errors: 0 },
+      now: { ms: [], errors: 0, held: 0 },
+      before: { ms: [], errors: 0, held: 0 },
       last: "",
     }
     const day = t[inDay(c.seq, d)]
+    if (r.held === 1) {
+      day.held += 1
+      of.set(c.tool, t)
+      continue
+    }
     day.ms.push(r.time - c.time)
     if (r.error !== null) {
       day.errors += 1
@@ -272,6 +286,8 @@ const tools = (db: Database, calls: readonly Call[], d: Days) => {
       p50: quantile(now, 0.5),
       p90: quantile(now, 0.9),
       errors: t.now.errors,
+      held: t.now.held,
+      heldBefore: t.before.held,
       last: t.last,
       was:
         before.length === 0
@@ -292,7 +308,14 @@ const tools = (db: Database, calls: readonly Call[], d: Days) => {
       (s) =>
         `- ${s.tool}: ${s.errors} of ${s.n} failed, ${pct(s.errors, s.n)} (${s.was}), last: ${clip(s.last, 120)}`,
     )
-  return { slow, failing }
+  const held = stats
+    .filter((s) => s.held >= 3)
+    .toSorted((a, b) => b.held - a.held)
+    .slice(0, 10)
+    .map(
+      (s) => `- ${s.tool}: ${s.held} held beside ${s.n} run (${s.heldBefore} held the day before)`,
+    )
+  return { slow, failing, held }
 }
 
 /** The core's stalls, extensions' trouble raised, and their runs that ended by themselves. */
@@ -856,6 +879,7 @@ export const measures = (db: Database, now: number) => {
     section("Runs of steps repeated across turns", work.sequences),
     section("Slowest tools, call to result", slow.slow),
     section("Failing tools", slow.failing),
+    section("Calls held once for a memory, not failures", slow.held),
     section("Health", health(db, d)),
     section("Speed", speed(db, d)),
     section("Unsaved work (uncommitted, unpushed, stashed) on each machine", repoHealth(db, now)),

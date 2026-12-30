@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 import { agentConfig, ThreadOpened, TurnStarted } from "@switch/agent"
-import { Brain, EventId, SpaceId, ThreadId, TurnId } from "@switch/brain"
+import { Brain, EventId, SpaceId, spacesConfig, ThreadId, TurnId } from "@switch/brain"
 import { Gateway } from "@switch/gateway"
 import { Models } from "@switch/models"
 import { Effect, Layer, ManagedRuntime } from "effect"
@@ -83,7 +83,12 @@ test("a memory holds a call once, is shown once to each agent, and never waits o
   const brain = Brain.layer({
     path: path.join(dir, "brain.db"),
     events: [...agentConfig.events, ...autonomyConfig.events],
-    projections: [...agentConfig.projections, threadSpaces, ...autonomyConfig.projections],
+    projections: [
+      ...spacesConfig.projections,
+      ...agentConfig.projections,
+      threadSpaces,
+      ...autonomyConfig.projections,
+    ],
     commands: agentConfig.commands,
   })
   const runtime = ManagedRuntime.make(

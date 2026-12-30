@@ -1,5 +1,6 @@
 // Claude Code hooks, over HTTP: before a tool call, the memories tied to it (triggered recall). A
-// call that changes something, with a memory the turn hasn't been shown yet, is held once: denied,
+// call that changes something (a shell command: that goes against the memory as it's written), with a
+// memory the turn hasn't been shown yet, is held once: denied,
 // the memories its reason, so they're read before it runs rather than beside it; the next call of
 // its kind goes through. Each memory is shown once a turn to each agent in it (a subagent reads apart
 // from the turn it works in), and again once its conversation is compacted: said before every call it
@@ -234,8 +235,8 @@ export const hooks = Effect.fnUntraced(function* serving(
       const input = JSON.stringify(field(body, "tool_input") ?? {})
       const before = yield* brain.read(toolsSoFarRead, where.thread)
       const to = shown.of(where.thread, where.turn ?? "", text(field(body, "agent_id")))
-      const kept = yield* triggered(where.space, tool, input, before, { skip: to.seen })
-      return { to, kept }
+      const found = yield* triggered(where.space, tool, input, before, { skip: to.seen })
+      return { to, ...found }
     })
 
   const preTool = (body: unknown) =>
@@ -257,7 +258,10 @@ export const hooks = Effect.fnUntraced(function* serving(
         return {}
       }
       const memories = `Before this call:\n${renderMemories(kept)}`
-      if (!again && changes(kind)) {
+      // A shell command is as often a look as a change, so only one that goes against a memory stops;
+      // the rest run with it beside them.
+      const stops = kind === "Bash" ? kept.some((m) => looked.against.has(m.id)) : changes(kind)
+      if (!again && stops) {
         to.held.add(kind)
         return {
           hookSpecificOutput: {

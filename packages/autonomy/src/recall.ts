@@ -275,15 +275,36 @@ const SITUATIONAL =
 const TRIGGERED =
   "I am the user's assistant, about to make the tool call in the item. Keep a memory only when it should be in view right before this exact call: " +
   "it tells me how to do this action, what to check first, or not to do it."
+// Whether a call shown a memory is worth stopping for it, asked beside whether it's kept. Of 313 shell
+// calls held in a day (Dec 29), many only read (git log, grep) or shared a word with the memory: at
+// 0.6, with a memory stopping only where its scope holds, 122 still stop, among them all ten that
+// wrote scratch to /tmp, an import into production and the worktree deletes.
+const AGAINST =
+  "I am the user's assistant, about to make the tool call in the item. The memory below is a rule or lesson of mine. " +
+  "Does this exact call, as it is written, do what the memory says not to do, or do an action the memory puts a check or an approval before without it having been done? " +
+  "Judge what the command itself does, not its topic or the words in it: a call that only reads or looks (git log, git show, grep, a list or a status) breaks no rule about changing, deleting, deploying, landing or sending; " +
+  "nor does one that already follows the memory, or that shares only a project, a tool or a folder with it."
+const STOP = 0.6
 const CHUNK = 20
 const KEEP = 0.5
 const K = 20
 
+/** Yes or no of one memory, on the item. */
+const asks = (instructions: string, m: Memory, yes: string, no: string): Question => ({
+  instructions: `${instructions}\n\nMemory: ${memoryText(m).slice(0, 700)}`,
+  choices: [
+    { value: "yes", description: yes },
+    { value: "no", description: no },
+  ],
+})
+
+/** The candidates kept; with `weigh`, the ids of those the item goes against as it's written. */
 const filter = (
   context: string,
   item: string,
   instructions: string,
   candidates: readonly Memory[],
+  weigh = false,
 ) =>
   Effect.gen(function* filtering() {
     const models = yield* Models
@@ -295,28 +316,45 @@ const filter = (
       chunks,
       (chunk) => {
         const questions: Record<string, Question> = Object.fromEntries(
-          chunk.map((m, i) => [
-            `m${i}`,
-            {
-              instructions: `${instructions}\n\nMemory: ${memoryText(m).slice(0, 700)}`,
-              choices: [
-                {
-                  value: "yes",
-                  description:
-                    "It applies here: having it in view would change or inform what I do next.",
-                },
-                { value: "no", description: "It does not bear on this moment." },
-              ],
-            },
+          chunk.flatMap((m, i) => [
+            [
+              `m${i}`,
+              asks(
+                instructions,
+                m,
+                "It applies here: having it in view would change or inform what I do next.",
+                "It does not bear on this moment.",
+              ),
+            ],
+            ...(weigh
+              ? [
+                  [
+                    `h${i}`,
+                    asks(
+                      AGAINST,
+                      m,
+                      "Run as written, it goes against the memory: it should be changed, or something done first.",
+                      "Run as written, it goes against nothing the memory says.",
+                    ),
+                  ] as const,
+                ]
+              : []),
           ]),
         )
-        return Effect.map(models.decide({ stable: context, item }, questions), (d) =>
-          chunk.filter((_, i) => (d.answers[`m${i}`]?.probabilities.yes ?? 0) >= KEEP),
-        )
+        return Effect.map(models.decide({ stable: context, item }, questions), (d) => {
+          const yes = (name: string) => d.answers[name]?.probabilities.yes ?? 0
+          return {
+            kept: chunk.filter((_, i) => yes(`m${i}`) >= KEEP),
+            against: chunk.filter((_, i) => yes(`h${i}`) >= STOP).map((m) => m.id),
+          }
+        })
       },
       { concurrency: "unbounded" },
     )
-    return decided.flat()
+    return {
+      kept: decided.flatMap((d) => d.kept),
+      against: new Set(decided.flatMap((d) => d.against)),
+    }
   })
 
 const used = (space: SpaceId, kept: readonly Memory[]) =>
@@ -439,7 +477,7 @@ export const situational = (space: SpaceId, message: string, options: RecallOpti
     const context = `The user's message: ${message.slice(0, 1500)}\nSpace: ${where}${before === "" ? "" : `\nThe exchange before it: ${before}`}`
     // Never skipped for a close match: over 200 messages, the nearest five by words and vector
     // were ones it keeps 19% of the time.
-    const kept = yield* stepped(
+    const { kept } = yield* stepped(
       options.step,
       "judge",
       filter(context, "Which of my memories apply to answering this message?", SITUATIONAL, found),
@@ -490,7 +528,14 @@ const coreRead = defineRead("autonomy/recall/core", (db, space: SpaceId) => core
   urgent: "heavy",
 })
 
-/** Memories tied to this kind of call, filtered against it. `before` is the turn so far. */
+/** The scopes that hold in a space: global, then down the tree to it. */
+const scopesRead = defineRead("autonomy/recall/scopes", (db, space: SpaceId) => scopesOf(db, space))
+
+/**
+ * Memories tied to this kind of call, filtered against it, and for a shell command the ids among them
+ * it goes against as it's written, which stop it: only those whose scope holds in the space (another space's rule is
+ * worth seeing, not obeying). `before` is the turn so far.
+ */
 export const triggered = (
   space: SpaceId,
   tool: string,
@@ -504,7 +549,7 @@ export const triggered = (
     const lower = input.toLowerCase()
     let hits = yield* brain.read(hitsRead, tool, lower, options.skip)
     if (hits.length === 0) {
-      return []
+      return { kept: [], against: new Set<string>() }
     }
     if (hits.length > TRIGGER_MAX) {
       const q = yield* Effect.option(models.embed([`${tool} ${input.slice(0, 1500)}`]))
@@ -518,16 +563,23 @@ export const triggered = (
       }
     }
     const context = `Space: ${space}\nWhat I did so far this turn: ${before.slice(-1500)}`
-    const kept = yield* filter(
+    const judged = yield* filter(
       context,
       `Next tool call: ${tool} ${input.slice(0, 1200)}`,
       TRIGGERED,
       hits,
+      tool === "Bash",
     )
     if (options.record !== false) {
-      yield* used(space, kept)
+      yield* used(space, judged.kept)
     }
-    return kept
+    const scopes = new Set<string>(yield* brain.read(scopesRead, space))
+    return {
+      kept: judged.kept,
+      against: new Set(
+        judged.kept.filter((m) => judged.against.has(m.id) && scopes.has(m.scope)).map((m) => m.id),
+      ),
+    }
   })
 
 /** The Memory slot the core leaves open: the user's rules at launch, recall before each message. */
