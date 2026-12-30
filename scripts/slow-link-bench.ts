@@ -6,7 +6,7 @@
 //     <folder for what it finds> -- <the command that runs the test>
 import { Database } from "bun:sqlite"
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { Schema } from "effect"
 
@@ -225,11 +225,13 @@ const screenshot = async (kb: number) =>
     .png()
     .blob()
 
-/** A photo as a phone takes them, some 2 MB, in the simulator's library. */
-const takePhoto = async () => {
-  const photo = path.join(dir, "photo.jpg")
-  await Bun.write(photo, await drawn(3024, 4032, 500_000).jpeg({ quality: 85 }).bytes())
-  await simctl("addmedia", simulator, photo)
+/**
+ * The simulator's own files that are so, read from its disk: a hosted Mac's simctl has stood still at
+ * the app's folder and at a photo to put in, and the simulator with it.
+ */
+const its = (files: string) => {
+  const disk = path.join(homedir(), "Library/Developer/CoreSimulator/Devices", simulator, "data")
+  return [...new Bun.Glob(files).scanSync(disk)].map((file) => path.join(disk, file))
 }
 
 // What the app may see unasked: ahead of the test, while the simulator has nothing else to do.
@@ -273,10 +275,9 @@ let mark = -1
 /** The link carries nothing till then. */
 let back = 0
 /** Where the app keeps what it last held. */
-const kept = async () => {
-  const at = await Bun.$`xcrun simctl get_app_container ${simulator} ${bundle} data`.text()
-  return path.join(at.trim(), "Library/Caches/last.lzfse")
-}
+const kept = () => its("Containers/Data/Application/*/Library/Caches/last.lzfse")
+/** What the walk had to leave out, and why. */
+const without: string[] = []
 
 const does: Record<string, (of: string) => Promise<string> | string> = {
   /** The link that pairs the app, through the bad link. */
@@ -284,8 +285,15 @@ const does: Record<string, (of: string) => Promise<string> | string> = {
     const { offer } = await ask("/auth/offer", "{}", Schema.Struct({ offer: Schema.String }))
     return `switchboard://pair?core=${encodeURIComponent(`http://127.0.0.1:${LINK}`)}&offer=${offer}`
   },
-  photo: async () => {
-    await takePhoto()
+  /** Whether there's a photo to send: a new simulator comes with some, of a phone's size. */
+  photo: () => {
+    const photos = its("Media/DCIM/**/*.{JPG,HEIC}")
+    const sizes = photos.map((file) => `${path.basename(file)} ${Bun.file(file).size}`)
+    console.log(`     its photos: ${sizes.join(", ") || "none"}`)
+    if (photos.length > 0) {
+      return "in"
+    }
+    without.push("No photo was sent: the simulator had none.")
     return ""
   },
   /** One bar from here on, its luck the scene's own. */
@@ -328,7 +336,7 @@ const does: Record<string, (of: string) => Promise<string> | string> = {
     return ""
   },
   /** The scene's done, the app left: the link's as good as any till the next. */
-  end: async () => {
+  end: () => {
     const scene = scenes.at(-1)
     if (scene !== undefined) {
       const { up, down } = link.passed()
@@ -337,8 +345,8 @@ const does: Record<string, (of: string) => Promise<string> | string> = {
       scene.down = down - scene.before.down
     }
     link.use(PROFILES.none)
-    const file = Bun.file(await kept())
-    console.log(`     it kept ${(await file.exists()) ? `${file.size} bytes` : "nothing"}`)
+    const sizes = kept().map((file) => `${Bun.file(file).size} bytes`)
+    console.log(`     it kept ${sizes.join(", ") || "nothing"}`)
     return ""
   },
   missed: async () => {
@@ -381,8 +389,10 @@ const does: Record<string, (of: string) => Promise<string> | string> = {
     return ""
   },
   /** What the app kept of its last run, gone, as on a new phone. */
-  forget: async () => {
-    rmSync(await kept(), { force: true })
+  forget: () => {
+    for (const file of kept()) {
+      rmSync(file)
+    }
     return ""
   },
 }
@@ -499,6 +509,7 @@ const table = [
   "| On one bar | something to show, or done, s | the core's latest, s | the last of it in, s | KB down | KB up |",
   "| --- | --- | --- | --- | --- | --- |",
   ...rows,
+  ...without.map((what) => `\n${what}`),
 ].join("\n")
 console.log(table)
 if (process.env.GITHUB_STEP_SUMMARY !== undefined) {
