@@ -24,6 +24,23 @@ afterAll(() => {
 const THREAD = ThreadId.make("space:test")
 const TURN = TurnId.make("turn-1")
 
+const memory = (id: string, description: string, words: readonly string[]) => ({
+  id: EventId.make(id),
+  type: MemoryWritten.type,
+  source: "autonomy",
+  payload: {
+    id,
+    name: id,
+    description,
+    type: "feedback",
+    scope: "global",
+    body: "Why and how.",
+    trigger: { tools: ["Bash", "mcp__apps__*"], words },
+    replaces: [],
+    decision: "",
+  },
+})
+
 const seed = [
   {
     id: EventId.make("open"),
@@ -60,6 +77,8 @@ const seed = [
       decision: "",
     },
   },
+  memory("check-delete", "Check what a delete hits", ["rm -rf"]),
+  memory("no-wait", "Never wait in a turn", ["until"]),
 ]
 
 test("a memory holds a call once, is shown once to each agent, and never waits on a slow decision", async () => {
@@ -154,6 +173,44 @@ test("a memory holds a call once, is shown once to each agent, and never waits o
           // Not shown, so still to come.
           slow = false
           expect(yield* call()).toContain("No scratch in tmp")
+
+          const run = (command: string) =>
+            post("pre-tool", {
+              hook_event_name: "PreToolUse",
+              tool_name: "Bash",
+              tool_input: { command },
+            })
+          const turn = (id: string) =>
+            Effect.orDie(
+              live.ingest([
+                {
+                  id: EventId.make(id),
+                  type: TurnStarted.type,
+                  source: "agent",
+                  payload: {
+                    thread: THREAD,
+                    turn: TurnId.make(id),
+                    host: "h",
+                    session: "s1",
+                    text: "",
+                    delta: "",
+                  },
+                },
+              ]),
+            )
+          // Words in a file it only writes show their memory, and hold nothing; the delete still does.
+          yield* turn("turn-2")
+          const written = yield* run("cat > notes.md <<'E'\nthen rm -rf build\nE")
+          expect(written).toContain("Check what a delete hits")
+          expect(written).not.toContain('"deny"')
+          expect(yield* run("rm -rf build")).toContain('"deny"')
+          expect(yield* run("rm -rf build")).toBe("{}")
+
+          // Read in this conversation, a memory holds no later turn's call, but a delete's does.
+          expect(yield* run("until ls x; do :; done")).toContain('"deny"')
+          yield* turn("turn-3")
+          expect(yield* run("until ls x; do :; done")).not.toContain('"deny"')
+          expect(yield* run("rm -rf build")).toContain('"deny"')
         }),
       ),
     )

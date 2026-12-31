@@ -15,6 +15,7 @@ import type { Question } from "@switch/models"
 import type { SpaceId } from "@switch/brain"
 import { Effect, Layer } from "effect"
 
+import { acts, hasWord, wordAt } from "./acts.ts"
 import { strings } from "./json.ts"
 import {
   embedMissing,
@@ -275,16 +276,17 @@ const SITUATIONAL =
 const TRIGGERED =
   "I am the user's assistant, about to make the tool call in the item. Keep a memory only when it should be in view right before this exact call: " +
   "it tells me how to do this action, what to check first, or not to do it."
-// Whether a call shown a memory is worth stopping for it, asked beside whether it's kept. Of 313 shell
-// calls held in a day (Dec 29), many only read (git log, grep) or shared a word with the memory: at
-// 0.6, with a memory stopping only where its scope holds, 122 still stop, among them all ten that
-// wrote scratch to /tmp, an import into production and the worktree deletes.
+// Whether a call shown a memory is worth stopping for it, asked beside whether it's kept. Replayed on
+// the 12,738 calls of a day (Dec 30), 521 of them held, 79 rightly: held calls stay as many of the
+// right ones from 0.6 to 0.8, then lose them.
 const AGAINST =
   "I am the user's assistant, about to make the tool call in the item. The memory below is a rule or lesson of mine. " +
   "Does this exact call, as it is written, do what the memory says not to do, or do an action the memory puts a check or an approval before without it having been done? " +
   "Judge what the command itself does, not its topic or the words in it: a call that only reads or looks (git log, git show, grep, a list or a status) breaks no rule about changing, deleting, deploying, landing or sending; " +
   "nor does one that already follows the memory, or that shares only a project, a tool or a folder with it."
-const STOP = 0.6
+const STOP = 0.8
+/** For what can't be taken back (acts.ts `lasting`). */
+const STOP_LASTING = 0.6
 const CHUNK = 20
 const KEEP = 0.5
 const K = 20
@@ -298,13 +300,16 @@ const asks = (instructions: string, m: Memory, yes: string, no: string): Questio
   ],
 })
 
-/** The candidates kept; with `weigh`, the ids of those the item goes against as it's written. */
+const NONE: ReadonlySet<string> = new Set()
+
+/** The candidates kept, and of those in `weigh`, the ids the item goes against as it's written. */
 const filter = (
   context: string,
   item: string,
   instructions: string,
   candidates: readonly Memory[],
-  weigh = false,
+  weigh: ReadonlySet<string> = NONE,
+  stop = STOP,
 ) =>
   Effect.gen(function* filtering() {
     const models = yield* Models
@@ -326,7 +331,7 @@ const filter = (
                 "It does not bear on this moment.",
               ),
             ],
-            ...(weigh
+            ...(weigh.has(m.id)
               ? [
                   [
                     `h${i}`,
@@ -345,7 +350,7 @@ const filter = (
           const yes = (name: string) => d.answers[name]?.probabilities.yes ?? 0
           return {
             kept: chunk.filter((_, i) => yes(`m${i}`) >= KEEP),
-            against: chunk.filter((_, i) => yes(`h${i}`) >= STOP).map((m) => m.id),
+            against: chunk.filter((_, i) => yes(`h${i}`) >= stop).map((m) => m.id),
           }
         })
       },
@@ -503,18 +508,82 @@ const glob = (pattern: string, name: string) => {
 
 const TRIGGER_MAX = 30
 
-/** Live memories tied to a call of `tool` whose input (lowercased) has their words, but `skip`'s. */
+interface Hit {
+  readonly m: Memory
+  /** Its words are in what the call does, not only in the text it carries. */
+  readonly acts: boolean
+}
+
+export interface TriggerOptions extends RecallOptions {
+  /** Asks which memories the call goes against too: one that changes something may be held. */
+  readonly weigh?: boolean
+  /** It speaks for the user, so its words are what it does. */
+  readonly speaks?: boolean
+  /** It can't be taken back: less doubt is enough to stop it. */
+  readonly lasting?: boolean
+  /** Shown already for the text a call carried: considered again only for what one does. */
+  readonly glimpsed?: ReadonlySet<string>
+}
+
+/**
+ * Live memories tied to a call of `tool`, but `skip`'s: whose words are in what it does (`does`), or
+ * only in the text it carries (`all`, the whole input), both lowercased.
+ */
 const hitsRead = defineRead(
   "autonomy/recall/hits",
-  (db, tool: string, lower: string, skip: ReadonlySet<string> | undefined) =>
-    liveMemories(db).filter(
-      (m) =>
-        m.trigger !== null &&
-        skip?.has(m.id) !== true &&
-        m.trigger.tools.some((t) => glob(t, tool)) &&
-        (m.trigger.words.length === 0 || m.trigger.words.some((w) => lower.includes(w))),
-    ),
+  (
+    db,
+    tool: string,
+    does: string,
+    all: string,
+    skip: ReadonlySet<string> | undefined,
+    glimpsed: ReadonlySet<string> | undefined,
+  ): readonly Hit[] =>
+    liveMemories(db).flatMap((m): Hit[] => {
+      if (
+        m.trigger === null ||
+        skip?.has(m.id) === true ||
+        !m.trigger.tools.some((t) => glob(t, tool))
+      ) {
+        return []
+      }
+      const { words } = m.trigger
+      if (words.length === 0 || words.some((w) => hasWord(does, w))) {
+        return [{ m, acts: true }]
+      }
+      return glimpsed?.has(m.id) !== true && words.some((w) => hasWord(all, w))
+        ? [{ m, acts: false }]
+        : []
+    }),
 )
+
+const ITEM = 1200
+const AROUND = 120
+
+/**
+ * What a call does, as the filter reads it: its start, and past that the words that matched, each
+ * with what's around it (a delete at the end of a long command is still seen).
+ */
+const itemOf = (does: string, hits: readonly Hit[]) => {
+  const lower = does.toLowerCase()
+  const parts = [does.slice(0, ITEM)]
+  let shown = ITEM
+  const at = hits
+    .filter((h) => h.acts)
+    .flatMap((h) => h.m.trigger?.words ?? [])
+    .flatMap((w) => [...lower.matchAll(new RegExp(wordAt(w), "gu"))].slice(0, 3))
+    .map((found) => found.index)
+    .filter((i) => i >= ITEM - AROUND)
+    .toSorted((a, b) => a - b)
+    .slice(0, 12)
+  for (const i of at) {
+    if (i + AROUND > shown) {
+      parts.push(does.slice(Math.max(shown, i - AROUND), i + AROUND))
+      shown = i + AROUND
+    }
+  }
+  return parts.join(" … ")
+}
 
 /** Of `ids`, the nearest `k` to a vector, best first. */
 const nearestRead = defineRead(
@@ -532,43 +601,59 @@ const coreRead = defineRead("autonomy/recall/core", (db, space: SpaceId) => core
 const scopesRead = defineRead("autonomy/recall/scopes", (db, space: SpaceId) => scopesOf(db, space))
 
 /**
- * Memories tied to this kind of call, filtered against it, and for a shell command the ids among them
- * it goes against as it's written, which stop it: only those whose scope holds in the space (another space's rule is
- * worth seeing, not obeying). `before` is the turn so far.
+ * Memories tied to this kind of call, filtered against it. With `weigh`, `acting` are the ids of
+ * those whose words are in what it does, and `against` the ones among them it goes against as it's
+ * written, which stop it: only those whose scope holds in the space (another space's rule is worth
+ * seeing, not obeying). `before` is the turn so far.
  */
 export const triggered = (
   space: SpaceId,
   tool: string,
-  input: string,
+  input: unknown,
   before: string,
-  options: RecallOptions = {},
+  options: TriggerOptions = {},
 ) =>
   Effect.gen(function* triggering() {
     const brain = yield* Brain
     const models = yield* Models
-    const lower = input.toLowerCase()
-    let hits = yield* brain.read(hitsRead, tool, lower, options.skip)
+    const all = JSON.stringify(input ?? {})
+    const does = acts(tool, input, options.speaks)
+    let hits = yield* brain.read(
+      hitsRead,
+      tool,
+      does.toLowerCase(),
+      all.toLowerCase(),
+      options.skip,
+      options.glimpsed,
+    )
     if (hits.length === 0) {
-      return { kept: [], against: new Set<string>() }
+      return { kept: [], acting: new Set<string>(), against: new Set<string>() }
     }
     if (hits.length > TRIGGER_MAX) {
-      const q = yield* Effect.option(models.embed([`${tool} ${input.slice(0, 1500)}`]))
+      const q = yield* Effect.option(models.embed([`${tool} ${does.slice(0, 1500)}`]))
       const [query] = q._tag === "Some" ? q.value.vectors : []
       if (query) {
-        const ids = new Set(hits.map((m) => m.id))
+        const ids = new Set(hits.map((h) => h.m.id))
         const order = yield* brain.read(nearestRead, query, TRIGGER_MAX, ids)
-        hits = order.flatMap((id) => hits.find((m) => m.id === id) ?? [])
+        hits = order.flatMap((id) => hits.find((h) => h.m.id === id) ?? [])
       } else {
-        hits = hits.slice(0, TRIGGER_MAX)
+        hits = hits.toSorted((a, b) => Number(b.acts) - Number(a.acts)).slice(0, TRIGGER_MAX)
       }
     }
     const context = `Space: ${space}\nWhat I did so far this turn: ${before.slice(-1500)}`
+    const carried = hits.some((h) => !h.acts)
+      ? `\nText it carries, which it only writes: ${all.slice(0, 600)}`
+      : ""
+    const acting = new Set(hits.filter((h) => h.acts).map((h) => h.m.id))
+    // A fact is worth seeing; there's nothing in it to go against.
+    const rules = new Set(hits.filter((h) => h.acts && isRule(h.m)).map((h) => h.m.id))
     const judged = yield* filter(
       context,
-      `Next tool call: ${tool} ${input.slice(0, 1200)}`,
+      `Next tool call: ${tool} ${itemOf(does, hits)}${carried}`,
       TRIGGERED,
-      hits,
-      tool === "Bash",
+      hits.map((h) => h.m),
+      options.weigh === true ? rules : NONE,
+      options.lasting === true ? STOP_LASTING : STOP,
     )
     if (options.record !== false) {
       yield* used(space, judged.kept)
@@ -576,6 +661,7 @@ export const triggered = (
     const scopes = new Set<string>(yield* brain.read(scopesRead, space))
     return {
       kept: judged.kept,
+      acting,
       against: new Set(
         judged.kept.filter((m) => judged.against.has(m.id) && scopes.has(m.scope)).map((m) => m.id),
       ),

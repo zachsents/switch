@@ -1,8 +1,10 @@
 // Claude Code hooks, over HTTP: before a tool call, the memories tied to it (triggered recall). A
-// call that changes something (a shell command: that goes against the memory as it's written), with a
-// memory the turn hasn't been shown yet, is held once: denied,
-// the memories its reason, so they're read before it runs rather than beside it; the next call of
-// its kind goes through. Each memory is shown once a turn to each agent in it (a subagent reads apart
+// call that changes something and goes against a memory as it's written (or speaks for the user, with
+// any memory tied to it) is held once: denied, the memories its reason, so they're read before it runs
+// rather than beside it; the next call of its kind goes through. A memory holds only by what the call
+// does, never by the text it carries (acts.ts), and once a conversation, until that's compacted; for
+// what can't be taken back (a delete, a forced push, a send, a payment), once a turn. Every other call has
+// its memories beside it. Each memory is shown once a turn to each agent in it (a subagent reads apart
 // from the turn it works in), and again once its conversation is compacted: said before every call it
 // fits, it filled a long turn's context with copies. What changes something is the tools' to say: an
 // extension's tool unless it only looks (readOnlyHint) or what it changes stays in Switch
@@ -16,6 +18,7 @@ import { Models } from "@switch/models"
 import type { SpaceId, ThreadId, TurnId } from "@switch/brain"
 import { Effect, FiberSet, Option } from "effect"
 
+import { acts, lasting } from "./acts.ts"
 import { field, text } from "./json.ts"
 import { renderMemories, triggered } from "./recall.ts"
 
@@ -123,24 +126,52 @@ const LOOK = "1500 millis" as const
 
 /** What an agent has been shown before its calls, and the kinds held for it to call again. */
 interface Shown {
+  /** This turn, for what a call did. */
   readonly seen: Set<string>
+  /** Those that held a call this turn. */
+  readonly stopped: Set<string>
+  /** This turn, only for the text a call carried: one that does it can still be held. */
+  readonly glimpsed: Set<string>
+  /** Those that held one in this conversation, this turn or before. */
+  readonly read: Set<string>
   readonly held: Set<string>
 }
 
+const unshown = (): Shown => ({
+  seen: new Set(),
+  glimpsed: new Set(),
+  stopped: new Set(),
+  read: new Set(),
+  held: new Set(),
+})
+
 /**
  * What each agent of a thread's turn has been shown: the turn's own (`""`) and each subagent's, by
- * its id. A new turn starts over.
+ * its id. A new turn is shown its memories again; what held a call stays read while the session's
+ * conversation goes on.
  */
 const shownByAgent = () => {
-  const threads = new Map<string, { readonly turn: string; readonly agents: Map<string, Shown> }>()
+  const threads = new Map<
+    string,
+    { readonly session: string; turn: string; readonly agents: Map<string, Shown> }
+  >()
   return {
-    of: (thread: string, turn: string, agent: string): Shown => {
+    of: (thread: string, session: string, turn: string, agent: string): Shown => {
       let had = threads.get(thread)
-      if (had?.turn !== turn) {
-        had = { turn, agents: new Map() }
+      if (had?.session !== session) {
+        had = { session, turn, agents: new Map() }
         threads.set(thread, had)
       }
-      const shown = had.agents.get(agent) ?? { seen: new Set(), held: new Set() }
+      if (had.turn !== turn) {
+        had.turn = turn
+        // A subagent ends with its turn.
+        const own = had.agents.get("")
+        had.agents.clear()
+        if (own !== undefined) {
+          had.agents.set("", { ...unshown(), read: own.read })
+        }
+      }
+      const shown = had.agents.get(agent) ?? unshown()
       had.agents.set(agent, shown)
       return shown
     },
@@ -186,14 +217,18 @@ export const hooks = Effect.fnUntraced(function* serving(
   // Whether a kind of call changes something. An extension's tool does unless it says it only
   // looks (readOnlyHint) or keeps to Switch (openWorldHint false): a send isn't destructive, but it
   // still changes the world.
-  const changes = (kind: string) => {
+  const marksOf = (kind: string) => {
     if (!kind.startsWith(APPS)) {
-      return WRITES.has(kind)
+      return { changes: WRITES.has(kind), speaks: false }
     }
     const name = kind.slice(APPS.length)
     const listed = gateway.tools().find((l) => `${l.app}_${l.tool.name}` === name)
     const marks = listed?.tool.annotations
-    return listed !== undefined && marks?.readOnlyHint !== true && marks?.openWorldHint !== false
+    return {
+      changes:
+        listed !== undefined && marks?.readOnlyHint !== true && marks?.openWorldHint !== false,
+      speaks: listed?.speaks === true,
+    }
   }
   const shown = shownByAgent()
 
@@ -232,11 +267,26 @@ export const hooks = Effect.fnUntraced(function* serving(
         return null
       }
       yield* Effect.ignore(childStep(body, where.thread, where.turn))
-      const input = JSON.stringify(field(body, "tool_input") ?? {})
+      const input = field(body, "tool_input") ?? {}
+      const { changes, speaks } = marksOf(kindOf(tool, input))
       const before = yield* brain.read(toolsSoFarRead, where.thread)
-      const to = shown.of(where.thread, where.turn ?? "", text(field(body, "agent_id")))
-      const found = yield* triggered(where.space, tool, input, before, { skip: to.seen })
-      return { to, ...found }
+      const agent = text(field(body, "agent_id"))
+      const to = shown.of(where.thread, session, where.turn ?? "", agent)
+      const last = speaks || lasting(tool, acts(tool, input, speaks))
+      const found = yield* triggered(where.space, tool, input, before, {
+        // One only seen beside a call can still hold what can't be taken back.
+        skip: last ? to.stopped : to.seen,
+        glimpsed: to.glimpsed,
+        lasting: last,
+        weigh: changes,
+        speaks,
+      })
+      const stops = found.kept
+        .filter((m) =>
+          speaks ? found.acting.has(m.id) : found.against.has(m.id) && (last || !to.read.has(m.id)),
+        )
+        .map((m) => m.id)
+      return { to, kept: found.kept, acting: found.acting, stops }
     })
 
   const preTool = (body: unknown) =>
@@ -250,19 +300,24 @@ export const hooks = Effect.fnUntraced(function* serving(
       const kind = kindOf(tool, field(body, "tool_input"))
       const again = to.held.delete(kind)
       // Not one a call beside it was shown meanwhile.
-      const kept = looked.kept.filter((m) => !to.seen.has(m.id))
-      for (const m of kept) {
-        to.seen.add(m.id)
+      const fresh = looked.kept.filter((m) => !to.seen.has(m.id))
+      const stops = again ? [] : looked.stops.filter((id) => !to.stopped.has(id))
+      const kept = looked.kept.filter(
+        (m) => stops.includes(m.id) || !(to.seen.has(m.id) || to.glimpsed.has(m.id)),
+      )
+      for (const m of fresh) {
+        ;(looked.acting.has(m.id) ? to.seen : to.glimpsed).add(m.id)
       }
       if (kept.length === 0) {
         return {}
       }
       const memories = `Before this call:\n${renderMemories(kept)}`
-      // A shell command is as often a look as a change, so only one that goes against a memory stops;
-      // the rest run with it beside them.
-      const stops = kind === "Bash" ? kept.some((m) => looked.against.has(m.id)) : changes(kind)
-      if (!again && stops) {
+      if (stops.length > 0) {
         to.held.add(kind)
+        for (const id of stops) {
+          to.stopped.add(id)
+          to.read.add(id)
+        }
         return {
           hookSpecificOutput: {
             hookEventName: "PreToolUse",
