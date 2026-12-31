@@ -15,6 +15,7 @@ export type {
   SideAnswer,
   SideAsk,
 } from "./gateway.ts"
+export { listingConfig } from "./listing.ts"
 export { Activity, makeIphone } from "./iphone/app.ts"
 export type { IphoneOptions, Note } from "./iphone/app.ts"
 export { plotIn } from "./jot/plot.ts"
