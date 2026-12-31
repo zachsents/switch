@@ -1,5 +1,6 @@
 // Dec 21: "No tool task_block" and "No tool expect", then a search, in turn after turn: a name
 // that's nearly a tool's is answered with the tool itself.
+import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import type { Tool } from "@modelcontextprotocol/server"
 
@@ -7,9 +8,11 @@ import {
   commonLines,
   definition,
   gistLine,
+  mostCalledRead,
   near,
   noTool,
   oftenLines,
+  rankedRead,
   signature,
 } from "./listing.ts"
 
@@ -95,4 +98,30 @@ test("a tool is told without what only a client reads", () => {
   const t = tool("shop_find", { words: { type: "object", additionalProperties: true } }, ["words"])
   const told = definition({ ...t, annotations: { readOnlyHint: true }, _meta: { ui: {} } })
   expect(told).toBe(JSON.stringify(tool("shop_find", { words: { type: "object" } }, ["words"])))
+})
+
+test("last week's calls rank the tools by the threads that called them, and the latest ranking is read", () => {
+  const db = new Database(":memory:")
+  db.run("CREATE TABLE events (seq INTEGER PRIMARY KEY, time INTEGER, type TEXT, payload TEXT)")
+  db.run("CREATE INDEX events_type ON events (type, seq)")
+  db.run("CREATE INDEX events_time ON events (time)")
+  const week = 7 * 24 * 3600 * 1000
+  const put = (time: number, type: string, payload: object) =>
+    db
+      .query("INSERT INTO events (time, type, payload) VALUES (?, ?, ?)")
+      .run(time, type, JSON.stringify(payload))
+  const called = (time: number, thread: string, name: string) =>
+    put(time, "turn.tool", { thread, name: "mcp__apps__call_tool", input: { name } })
+  expect(rankedRead.run(db)).toBeNull()
+  called(1, "old", "gone_tool")
+  called(week, "a", "one_thread")
+  called(week, "a", "one_thread")
+  called(week, "a", "two_threads")
+  called(week, "b", "two_threads")
+  put(week, "turn.tool", { thread: "a", name: "Bash", input: { command: "ls" } })
+  called(2 * week, "a", "this_week")
+  const names = mostCalledRead.run(db, 2 * week)
+  expect(names).toEqual(["two_threads", "one_thread"])
+  put(2 * week, "gateway.tools_ranked", { week: 2 * week, names })
+  expect(rankedRead.run(db)).toEqual({ week: 2 * week, names })
 })

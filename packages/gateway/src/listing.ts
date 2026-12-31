@@ -6,8 +6,9 @@
 // read's tenth, against about 22,000 for a search saved. The 13 most used are 4,067 tokens, 16M a day to
 // save 6M. A line each is about 450: 1.8M a day.
 import type { Tool } from "@modelcontextprotocol/server"
-import { defineRead, seqAt } from "@switch/brain"
+import { defineEvent, defineRead, seqAt } from "@switch/brain"
 import type { QuerySource } from "@switch/brain"
+import { Schema } from "effect"
 
 import { isJson } from "switch-ext-kit"
 
@@ -125,24 +126,48 @@ const BRIEF_MAX = 4000
 const GIST_MAX = 80
 
 /**
- * The apps' tools the most threads called through call_tool in the week before this one began, most
+ * The most called tools for the week that began at `week`: counted once, as reading a week's calls
+ * took 11 s of a core's first seconds (Dec 31).
+ */
+export const ToolsRanked = defineEvent(
+  "gateway.tools_ranked",
+  1,
+  Schema.Struct({ week: Schema.Number, names: Schema.Array(Schema.String) }),
+)
+export const listingConfig = { events: [ToolsRanked], projections: [], commands: [] }
+
+/** The latest `ToolsRanked`; null before the first. */
+export const rankedRead = defineRead("gateway/listing/ranked", (db) => {
+  const row = db
+    .query<{ payload: string }, []>(
+      "SELECT payload FROM events WHERE type = 'gateway.tools_ranked' ORDER BY seq DESC LIMIT 1",
+    )
+    .get()
+  return row === null
+    ? null
+    : Schema.decodeUnknownSync(ToolsRanked.payload)(JSON.parse(row.payload))
+})
+
+/** How many are kept: more than are listed, as some have gone or are too long for a line. */
+const RANKED_MAX = 60
+
+/**
+ * The apps' tools the most threads called through call_tool in the week before `week`, most
  * first. The same all week, whenever the core starts: a list that moved would have every session
  * resumed write its whole context to the prompt cache again.
  */
 export const mostCalledRead = defineRead(
   "gateway/listing/most-called",
-  (db, now: number): readonly string[] => {
-    const week = weekOf(now)
-    return db
-      .query<{ name: string }, [number, number]>(
+  (db, week: number): readonly string[] =>
+    db
+      .query<{ name: string }, [number, number, number]>(
         `SELECT json_extract(payload, '$.input.name') AS name FROM events
          WHERE type = 'turn.tool' AND seq >= ? AND seq < ?
            AND json_extract(payload, '$.name') = 'mcp__apps__call_tool' AND name IS NOT NULL
-         GROUP BY name ORDER BY count(DISTINCT json_extract(payload, '$.thread')) DESC, name`,
+         GROUP BY name ORDER BY count(DISTINCT json_extract(payload, '$.thread')) DESC, name LIMIT ?`,
       )
-      .all(seqAt(db, week - WEEK), seqAt(db, week))
-      .map((r) => r.name)
-  },
+      .all(seqAt(db, week - WEEK), seqAt(db, week), RANKED_MAX)
+      .map((r) => r.name),
 )
 
 const NOISE = new Set(["$schema", "_meta", "annotations"])

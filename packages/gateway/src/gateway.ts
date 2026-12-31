@@ -99,6 +99,8 @@ import {
   noTool,
   oftenLines,
   ownTool,
+  rankedRead,
+  ToolsRanked,
   weekOf,
 } from "./listing.ts"
 import { compileJot, jotMessages } from "./jot/compile.ts"
@@ -2114,28 +2116,31 @@ export const widgetRouter = ({
 export const agentRoute = Effect.gen(function* attaching() {
   const gateway = yield* Gateway
   const brain = yield* Brain
-  let known: { readonly week: number; readonly names: Promise<readonly string[]> } | null = null
-  // Read once a week, a second or less, and as the core starts; one that fails is tried again.
-  const mostCalled = async () => {
-    const now = Date.now()
-    if (known?.week !== weekOf(now)) {
-      known = { week: weekOf(now), names: Effect.runPromise(brain.read(mostCalledRead, now)) }
+  let ranked = yield* brain.read(rankedRead)
+  let counted = ranked?.week ?? 0
+  // Counted again in the background once a new week begins; last week's stand until it's done.
+  const count = (week: number) =>
+    Effect.gen(function* counting() {
+      const payload = { week, names: yield* brain.read(mostCalledRead, week) }
+      const id = EventId.make(`tools-ranked:${week}`)
+      yield* brain.ingest([{ id, type: ToolsRanked.type, source: "gateway", payload }])
+      ranked = payload
+    }).pipe(Effect.ignore({ log: "Warn", message: "The most called tools can't be counted" }))
+  const mostCalled = () => {
+    const week = weekOf(Date.now())
+    if (counted !== week) {
+      counted = week
+      Effect.runFork(count(week))
     }
-    try {
-      return await known.names
-    } catch (error) {
-      known = null
-      console.warn(`The most called tools can't be read: ${String(error)}`)
-      return []
-    }
+    return ranked?.names ?? []
   }
-  yield* Effect.forkDetach(Effect.promise(mostCalled))
+  mostCalled()
   return async (request: Request) => {
     const url = new URL(request.url)
     const thread = url.searchParams.get("thread")
     const look = url.searchParams.get("look") === "1"
     const without = new Set(url.searchParams.getAll("without"))
-    const called = await mostCalled()
+    const called = mostCalled()
     const handler = createMcpHandler(() => agentServer(gateway, thread, look, without, called), {
       legacy: "stateless",
     })
