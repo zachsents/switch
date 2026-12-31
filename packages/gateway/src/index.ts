@@ -1,6 +1,6 @@
 export { brainApp, widgetOf, WidgetGiven } from "./brain.ts"
 export { extensionFailingConfig, fails } from "./failing.ts"
-export { agentRoute, Gateway, inProcess, SPEAKS, stdio, widgetRoute } from "./gateway.ts"
+export { agentRoute, Gateway, inProcess, SPEAKS, stdio, toolLines, widgetRoute } from "./gateway.ts"
 export type {
   Agent,
   Guard,

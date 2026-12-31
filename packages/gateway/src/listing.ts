@@ -6,6 +6,7 @@
 // read's tenth, against about 22,000 for a search saved. The 13 most used are 4,067 tokens, 16M a day to
 // save 6M. A line each is about 450: 1.8M a day.
 import type { Tool } from "@modelcontextprotocol/server"
+import { defineRead, seqAt } from "@switch/brain"
 import type { QuerySource } from "@switch/brain"
 
 import { isJson } from "switch-ext-kit"
@@ -112,6 +113,58 @@ export const commonLines = (tools: readonly Tool[], sources: readonly QuerySourc
     return [`- ${signature(t)}${what === "" ? "" : `: ${what}${more}`}`]
   })
 }
+
+const WEEK = 7 * 24 * 3600 * 1000
+/** When the week `now` is in began. */
+export const weekOf = (now: number) => Math.floor(now / WEEK) * WEEK
+/** How many of the most called tools are listed besides the common ones: past these, few searches go. */
+const OFTEN_MAX = 16
+/** A tool whose definition is longer (characters) has rules a line would leave out: it's searched for. */
+const BRIEF_MAX = 4000
+/** How much of a tool's first sentence its line says. */
+const GIST_MAX = 160
+
+/**
+ * The apps' tools the most threads called through call_tool in the week before this one began, most
+ * first. The same all week, whenever the core starts: a list that moved would have every session
+ * resumed write its whole context to the prompt cache again.
+ */
+export const mostCalledRead = defineRead(
+  "gateway/listing/most-called",
+  (db, now: number): readonly string[] => {
+    const week = weekOf(now)
+    return db
+      .query<{ name: string }, [number, number]>(
+        `SELECT json_extract(payload, '$.input.name') AS name FROM events
+         WHERE type = 'turn.tool' AND seq >= ? AND seq < ?
+           AND json_extract(payload, '$.name') = 'mcp__apps__call_tool' AND name IS NOT NULL
+         GROUP BY name ORDER BY count(DISTINCT json_extract(payload, '$.thread')) DESC, name`,
+      )
+      .all(seqAt(db, week - WEEK), seqAt(db, week))
+      .map((r) => r.name)
+  },
+)
+
+/** A tool in a line: its call and its description's first sentence. */
+export const gistLine = (t: Tool) => {
+  const [first = ""] = (t.description ?? "").trim().split(/(?<=[.:])\s|\n\n/u)
+  const said = first.replaceAll(/\s+/gu, " ")
+  const gist = said.length > GIST_MAX ? `${said.slice(0, GIST_MAX)}…` : said
+  return `- ${signature(t)}${gist === "" ? "" : `: ${gist}`}`
+}
+
+/**
+ * A line each for the tools of `names` (`mostCalledRead`), but the common ones and those a line
+ * can't stand for. Dec 30: 466 searches in 205 sessions, 3,400 tokens each and read again some 80
+ * times; the 16 are about 900 tokens and spare a fifth of them.
+ */
+export const oftenLines = (names: readonly string[], find: (name: string) => Tool | undefined) =>
+  names
+    .filter((n) => !(n in COMMON))
+    .flatMap((n) => find(n) ?? [])
+    .filter((t) => JSON.stringify(t).length <= BRIEF_MAX)
+    .slice(0, OFTEN_MAX)
+    .map(gistLine)
 
 /**
  * The tool a name that's none means: its own name without its app or with another's (`expect`,

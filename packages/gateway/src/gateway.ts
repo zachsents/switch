@@ -90,7 +90,16 @@ import {
   latestFailing,
 } from "./failing.ts"
 import type { Part } from "./failing.ts"
-import { commonLines, near, noTool, ownTool } from "./listing.ts"
+import {
+  commonLines,
+  gistLine,
+  mostCalledRead,
+  near,
+  noTool,
+  oftenLines,
+  ownTool,
+  weekOf,
+} from "./listing.ts"
 import { compileJot, jotMessages } from "./jot/compile.ts"
 import type { Held } from "./jot/compile.ts"
 import { jotLive } from "./jot/live.ts"
@@ -1728,6 +1737,12 @@ const exposed = ({ app, tool, speaks }: Listed): Tool => ({
   }),
 })
 
+/** A line each for the tools of `names` still offered: a conversation that lost what it read of them. */
+export const toolLines = (tools: readonly Listed[], names: readonly string[]) => {
+  const by = new Map(tools.map(exposed).map((t) => [t.name, t]))
+  return names.flatMap((n) => by.get(n) ?? []).map(gistLine)
+}
+
 const searchTool: Tool = {
   name: "search_tools",
   description:
@@ -1798,13 +1813,14 @@ const redacted = async (result: CallToolResult): Promise<CallToolResult> => {
 
 /**
  * `look`: only the tools that look (read-only), for a session that only looks things up; none of
- * the apps `without` names.
+ * the apps `without` names. `called`: the tools called most (`mostCalledRead`).
  */
 const agentServer = (
   gateway: typeof Gateway.Service,
   thread: string | null,
   look: boolean,
   without: ReadonlySet<string>,
+  called: readonly string[],
 ) => {
   const offered = () =>
     gateway
@@ -1837,7 +1853,10 @@ const agentServer = (
       : failed(noTool(offered(), name))
   const searching = all.length > LISTED_MAX
   // Only a lookup session filters the entire callable set to read-only tools.
-  const common = commonLines(all, gateway.sources)
+  const common = [
+    ...commonLines(all, gateway.sources),
+    ...oftenLines(called, (name) => all.find((t) => t.name === name)),
+  ]
   const invoke: Tool = {
     ...callTool,
     description:
@@ -2088,15 +2107,34 @@ export const widgetRouter = ({
  * Claude Code's MCP config, the thread its calls are held for; `&look=1` lists only the tools that
  * look, and each `&without=<app>` none of that app's.
  */
-export const agentRoute = Gateway.pipe(
-  Effect.map((gateway) => async (request: Request) => {
+export const agentRoute = Effect.gen(function* attaching() {
+  const gateway = yield* Gateway
+  const brain = yield* Brain
+  let known: { readonly week: number; readonly names: Promise<readonly string[]> } | null = null
+  // Read once a week, a second or less, and as the core starts; one that fails is tried again.
+  const mostCalled = async () => {
+    const now = Date.now()
+    if (known?.week !== weekOf(now)) {
+      known = { week: weekOf(now), names: Effect.runPromise(brain.read(mostCalledRead, now)) }
+    }
+    try {
+      return await known.names
+    } catch (error) {
+      known = null
+      console.warn(`The most called tools can't be read: ${String(error)}`)
+      return []
+    }
+  }
+  yield* Effect.forkDetach(Effect.promise(mostCalled))
+  return async (request: Request) => {
     const url = new URL(request.url)
     const thread = url.searchParams.get("thread")
     const look = url.searchParams.get("look") === "1"
     const without = new Set(url.searchParams.getAll("without"))
-    const handler = createMcpHandler(() => agentServer(gateway, thread, look, without), {
+    const called = await mostCalled()
+    const handler = createMcpHandler(() => agentServer(gateway, thread, look, without, called), {
       legacy: "stateless",
     })
     return await handler.fetch(request)
-  }),
-)
+  }
+})

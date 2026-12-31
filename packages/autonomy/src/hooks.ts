@@ -4,14 +4,15 @@
 // the memories its reason, so they're read before it runs rather than beside it; the next call of
 // its kind goes through. Each memory is shown once a turn to each agent in it (a subagent reads apart
 // from the turn it works in), and again once its conversation is compacted: said before every call it
-// fits, it filled a long turn's context with copies. What changes something is the tools' to say: an
+// fits, it filled a long turn's context with copies. The first call after a compaction is told the
+// apps' tools the thread has used too, a line each (`usedAgain`). What changes something is the tools' to say: an
 // extension's tool unless it only looks (readOnlyHint) or what it changes stays in Switch
 // (openWorldHint false: the brain, the user's own chat), and Claude Code's own that write. A turn's
 // own words reach no one now, so its stop has nothing to check: the reply check reads what's said
 // (autonomy app.ts `say`).
 import { ChildStep } from "@switch/agent"
 import { Brain, defineRead, EventId } from "@switch/brain"
-import { Gateway } from "@switch/gateway"
+import { Gateway, toolLines } from "@switch/gateway"
 import { Models } from "@switch/models"
 import type { SpaceId, ThreadId, TurnId } from "@switch/brain"
 import { Effect, FiberSet, Option } from "effect"
@@ -165,6 +166,24 @@ const toolsSoFarRead = defineRead("autonomy/hooks/tools-so-far", (db, thread: Th
     .join(" | "),
 )
 
+/** How far back a thread's calls are read for the tools it used, and how many tools are said again. */
+const CALLS_BACK = 2000
+const USED_MAX = 20
+
+/** The apps' tools a thread called through call_tool, the latest first. */
+const toolsUsedRead = defineRead("autonomy/hooks/tools-used", (db, thread: ThreadId) =>
+  db
+    .query<{ name: string }, [string, number, number]>(
+      `SELECT json_extract(body, '$.input.name') AS name
+       FROM (SELECT seq, body FROM thread_items WHERE thread = ? ORDER BY seq DESC LIMIT ?)
+       WHERE json_extract(body, '$.kind') = 'tool'
+         AND json_extract(body, '$.name') = 'mcp__apps__call_tool' AND name IS NOT NULL
+       GROUP BY name ORDER BY max(seq) DESC LIMIT ?`,
+    )
+    .all(thread, CALLS_BACK, USED_MAX)
+    .map((r) => r.name),
+)
+
 // The reply check reads what's said (autonomy app.ts `say`): a turn's own words reach no one, so
 // there's nothing to check as it stops; ending on a choice is the session's (agent turn.ts).
 const stop = () => Effect.succeed({})
@@ -196,6 +215,26 @@ export const hooks = Effect.fnUntraced(function* serving(
     return listed !== undefined && marks?.readOnlyHint !== true && marks?.openWorldHint !== false
   }
   const shown = shownByAgent()
+  /** Sessions compacted since their last call: what they read of the tools they use went with it. */
+  const compacted = new Set<string>()
+
+  /**
+   * The tools a session just compacted has used, said with its next call: each was searched for
+   * again otherwise (Dec 30: 44 of 466 searches, all but one of the repeats).
+   */
+  const usedAgain = (body: unknown) =>
+    Effect.gen(function* reminding() {
+      const session = text(field(body, "session_id"))
+      if (text(field(body, "agent_id")) !== "" || !compacted.delete(session)) {
+        return ""
+      }
+      const found = yield* brain.read(sessionRead, session)
+      const names = found === null ? [] : yield* brain.read(toolsUsedRead, found.thread)
+      const lines = toolLines(gateway.tools(), names)
+      return lines.length === 0
+        ? ""
+        : `<tools>\nTools you've used here, to call through call_tool with no search:\n${lines.join("\n")}\n</tools>`
+    }).pipe(Effect.timeoutOption(LOOK), Effect.map(Option.getOrElse(() => "")))
 
   const childStep = (body: unknown, thread: ThreadId, turn: TurnId | null) =>
     Effect.gen(function* recording() {
@@ -239,12 +278,13 @@ export const hooks = Effect.fnUntraced(function* serving(
       return { to, ...found }
     })
 
-  const preTool = (body: unknown) =>
+  /** What a call is told by the memories tied to it, and whether it's held for them. */
+  const remembered = (body: unknown) =>
     Effect.gen(function* pre() {
       const tool = text(field(body, "tool_name"))
       const looked = Option.getOrNull(yield* Effect.timeoutOption(look(body, tool), LOOK))
       if (looked === null) {
-        return {}
+        return null
       }
       const { to } = looked
       const kind = kindOf(tool, field(body, "tool_input"))
@@ -255,7 +295,7 @@ export const hooks = Effect.fnUntraced(function* serving(
         to.seen.add(m.id)
       }
       if (kept.length === 0) {
-        return {}
+        return null
       }
       const memories = `Before this call:\n${renderMemories(kept)}`
       // A shell command is as often a look as a change, so only one that goes against a memory stops;
@@ -263,18 +303,26 @@ export const hooks = Effect.fnUntraced(function* serving(
       const stops = kind === "Bash" ? kept.some((m) => looked.against.has(m.id)) : changes(kind)
       if (!again && stops) {
         to.held.add(kind)
-        return {
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: `<memory>\n${memories}\n${HELD}\n</memory>`,
-          },
-        }
+        return { said: `<memory>\n${memories}\n${HELD}\n</memory>`, held: true }
+      }
+      return { said: `<memory>\n${memories}\n</memory>`, held: false }
+    })
+
+  const preTool = (body: unknown) =>
+    Effect.gen(function* pre() {
+      const [memory, tools] = yield* Effect.all([remembered(body), usedAgain(body)], {
+        concurrency: "unbounded",
+      })
+      const said = [memory?.said ?? "", tools].filter((part) => part !== "").join("\n")
+      if (said === "") {
+        return {}
       }
       return {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
-          additionalContext: `<memory>\n${memories}\n</memory>`,
+          ...(memory?.held === true
+            ? { permissionDecision: "deny", permissionDecisionReason: said }
+            : { additionalContext: said }),
         },
       }
     })
@@ -284,6 +332,9 @@ export const hooks = Effect.fnUntraced(function* serving(
     Effect.gen(function* telling() {
       const found = yield* brain.read(sessionRead, text(field(body, "session_id")))
       if (found) {
+        if (field(body, "hook_event_name") === "PreCompact") {
+          compacted.add(text(field(body, "session_id")))
+        }
         if (field(body, "hook_event_name") !== "SubagentStart") {
           shown.forget(found.thread, text(field(body, "agent_id")))
         }

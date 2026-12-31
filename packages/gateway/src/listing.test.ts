@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test"
 import type { Tool } from "@modelcontextprotocol/server"
 
-import { commonLines, near, noTool, signature } from "./listing.ts"
+import { commonLines, gistLine, near, noTool, oftenLines, signature } from "./listing.ts"
 
 const tool = (
   name: string,
@@ -69,4 +69,16 @@ test("brain_query's line lists each source's own columns", () => {
     ],
   )
   expect(line[0]).toContain("work [thread]")
+})
+
+// Dec 30: 466 searches in 205 sessions, a fifth of them for a few of the extensions' tools.
+test("the tools called most are listed a line each, but the common ones and those a line can't hold", () => {
+  const long = { ...tool("shop_long"), description: "x".repeat(5000) }
+  const all = [...TOOLS, long]
+  const find = (name: string) => all.find((t) => t.name === name)
+  expect(oftenLines(["scripts_set", "shop_long", "shop_gone", "shop_search"], find)).toEqual([
+    "- shop_search(words?): shop_search",
+  ])
+  const said = { ...tool("shop_find"), description: "Finds an order.\nBy its number, or words." }
+  expect(gistLine(said)).toBe("- shop_find(): Finds an order.")
 })
