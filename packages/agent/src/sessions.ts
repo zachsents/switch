@@ -157,8 +157,8 @@ export interface SessionsConfig {
   /** A task's report, read as its turn ends: why it goes back to the task first, or null. */
   readonly report?: ReportsShape["read"]
   /**
-   * No machine that takes turns is heard (each asleep, its link quiet): these are all there are,
-   * and work waits for one. Said again with none once one takes a turn.
+   * Work waits for machines not heard (asleep, their links quiet), and no other can take it: these,
+   * said again as they change, and with none once nothing waits for one.
    */
   readonly unreachable?: (machines: readonly string[]) => Effect.Effect<void>
   /** How long a provider that doesn't answer is waited for (`PATIENCE`). */
@@ -1039,6 +1039,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   const told = new Set<number>()
   /** Since when each thread's work has found every host at a limit, until a turn of it starts. */
   const limitedSince = new Map<string, number>()
+  /** The machines each thread's work waits for, until they're heard again or a turn of it starts. */
+  const awaited = new Map<ThreadId, readonly string[]>()
   /** The core stopping: what it cuts off stays running in the record, for the next run. */
   let closing = false
   const stopping = () => closing || config.stopping?.() === true
@@ -1293,10 +1295,11 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       ),
       (runner) =>
         Effect.gen(function* registering() {
-          // A link lost during startup never took the queued work. Leave it for the next drain.
+          // A link lost during startup never took the queued work. Leave it for the next drain,
+          // which finds whether another machine takes it.
           if (host.machine.reachable?.() === false) {
             return yield* Effect.fail(
-              new NoHost({ limited: false, resetAt: null, unreachable: [m.id] }),
+              new NoHost({ limited: false, resetAt: null, unreachable: [] }),
             )
           }
           const { session } = runner
@@ -1843,18 +1846,32 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       : inject(live, t, "steer", m.text, m.wakeText, true, false, m.images, took, m.owes)
   }
 
-  // The machines that could take turns but aren't heard, as last said (config.unreachable); null
-  // before anything is, so the first turn clears what a run before left open.
+  // The machines work waits for, as last said (config.unreachable); null before anything is, so the
+  // first drain clears what a run before left open. It goes by what waits, not by what's placed: Dec
+  // 30 each completion the core's server took said the quiet Macs were back, and the next look at the
+  // work still waiting for them raised it anew, 12 times in 7 minutes, each with a wake of its own.
   let quiet: string | null = null
-  const unreachable = (machines: readonly string[]) =>
+  const sayAwaited = Effect.suspend(() => {
+    const machines = [...new Set([...awaited.values()].flat())].toSorted()
+    const key = machines.join(" ")
+    const tell = config.unreachable
+    if (key === quiet || tell === undefined) {
+      return Effect.void
+    }
+    quiet = key
+    return tell(machines)
+  })
+  const heard = (machine: string) =>
+    hosts.all.some((h) => h.machine.id === machine && h.machine.reachable?.() !== false)
+  /** What `thread`'s work waits for now: nothing once a turn of it starts. */
+  const awaits = (thread: ThreadId, machines: readonly string[]) =>
     Effect.suspend(() => {
-      const key = machines.join(" ")
-      const tell = config.unreachable
-      if (key === quiet || tell === undefined) {
+      if (machines.length > 0) {
+        awaited.set(thread, machines)
+      } else if (!awaited.delete(thread)) {
         return Effect.void
       }
-      quiet = key
-      return tell(machines)
+      return sayAwaited
     })
 
   // Under the thread's lock.
@@ -1918,8 +1935,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         Effect.map((h) => ({ host: h, selected: routed })),
         Effect.catchTag("NoHost", overflowing),
       ),
-    ).pipe(Effect.tapError((e) => unreachable(e.unreachable)))
-    yield* unreachable([])
+    )
     // A session started on a token that lapses soon, or that its login has replaced since (a
     // refresh revokes it), starts again on a fresh one, in the same session.
     if (
@@ -1963,6 +1979,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       if (hasWork(w)) {
         yield* ingest([event(`waiting:${thread}:${crypto.randomUUID()}`, ThreadWaiting.type, w)])
       }
+      // One it waited for is waited for until it's heard again: `pick` names a machine only until
+      // its link is dropped.
+      const still = (awaited.get(thread) ?? []).filter((m) => !heard(m))
+      yield* awaits(thread, [...new Set([...still, ...e.unreachable])])
       const tell = config.waiting
       if (!e.limited) {
         limitedSince.delete(thread)
@@ -2027,6 +2047,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       Effect.andThen(wait(thread, own, e), Effect.fail(e)),
     )
     limitedSince.delete(thread)
+    yield* awaits(thread, [])
     if (effort !== undefined && effort !== live.effort) {
       live.effort = effort
       yield* timed(steps, "effort", deliver(live, live.runner.effort(effort)))
@@ -2551,10 +2572,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   // (seconds), and a deploy's carry-on one after another left the last of a dozen paused tasks
   // waiting 35 s (Dec 5). Each thread's own lock still keeps its start whole.
   const drain = Effect.gen(function* draining() {
-    yield* Effect.forEach(yield* brain.read(threadsWaitingRead), kickSoon, {
-      concurrency: DRAIN_STARTS,
-      discard: true,
-    })
+    const before = [...awaited.keys()]
+    const waiting = yield* brain.read(threadsWaitingRead)
+    // One stopped or dropped meanwhile waits for nothing.
+    for (const thread of before.filter((t) => !waiting.includes(t))) {
+      awaited.delete(thread)
+    }
+    yield* Effect.forEach(waiting, kickSoon, { concurrency: DRAIN_STARTS, discard: true })
+    yield* sayAwaited
   })
 
   // A machine linking in (the core just restarted, or it came back) takes what waits at once, not

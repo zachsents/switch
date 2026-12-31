@@ -64,9 +64,10 @@ import { Socket } from "effect/socket"
 import { BUN } from "./config.ts"
 import { allowFileOf, guardOf, installStandalone, machinesFileOf, standIn } from "./guard.ts"
 import { pipesSeen } from "./pipes-seen.ts"
+import { socketsSeen } from "./sockets-seen.ts"
 import { simGate } from "./sim-gate.ts"
 import { relayedHooks } from "./hook-relay.ts"
-import { decodeToHost, linkTime, pulledAt, SILENT_MS, spec } from "./link.ts"
+import { decodeToHost, linkTime, pulledAt, silence, SILENT_MS, spec } from "./link.ts"
 import { hostCode, pruneRetired, RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
 import { LOOPS_MS, runningLoops } from "./loops.ts"
 import { EVERY_MS, runaways } from "./runaway.ts"
@@ -185,23 +186,50 @@ export const outbound = () =>
 const SOCKET_ROOM = 256 * 1024
 const DRAIN_POLL_MS = 5
 
-/** The global WebSocket, keeping the last one made, whose `bufferedAmount` the writer waits on. */
+/**
+ * The global WebSocket, keeping the last one made: the writer waits on its `bufferedAmount`, and its
+ * pings tell whether what's sent on it arrives, which hearing the core never does (Dec 30: a link
+ * that had stopped sending was held for 16 minutes, as the core's frames still came in on it).
+ */
 const watchedSockets = () => {
-  const made: { last: WebSocket | null } = { last: null }
+  const made: {
+    last: WebSocket | null
+    /** When what's sent last showed it arrives. */
+    arrived: number
+    /** Pings since. */
+    unanswered: number
+  } = { last: null, arrived: Date.now(), unanswered: 0 }
+  const arrives = () => {
+    made.arrived = Date.now()
+    made.unanswered = 0
+  }
   const layer = Layer.succeed(Socket.WebSocketConstructor)((url, options) => {
     if (options !== undefined && typeof options !== "string" && !Array.isArray(options)) {
       throw new TypeError("WebSocket client options are not supported by the global WebSocket")
     }
     const ws = new globalThis.WebSocket(url, options)
+    ws.addEventListener("pong", arrives)
     made.last = ws
     return ws
   })
+  const waiting = () => made.last?.bufferedAmount ?? 0
   const drained = Effect.gen(function* draining() {
-    while ((made.last?.bufferedAmount ?? 0) > SOCKET_ROOM) {
+    let left = waiting()
+    while (left > SOCKET_ROOM) {
       yield* Effect.sleep(DRAIN_POLL_MS)
+      const now = waiting()
+      // A big message on a slow link holds up the ping behind it, and goes out only as it arrives.
+      if (now < left) {
+        arrives()
+      }
+      left = now
     }
   })
-  return { layer, drained }
+  const ping = () => {
+    made.unanswered += 1
+    made.last?.ping()
+  }
+  return { layer, drained, ping, made }
 }
 
 const PING_MS = 60_000
@@ -217,6 +245,8 @@ const SCRIPT_TICK_MS = 30_000
 // silent for SILENT_MS is dead (crates/sb/src/client.rs). A core busy for a few seconds is still
 // there.
 const BEAT_MS = 20_000
+/** Pings one socket leaves unanswered, the other's answered, before it's taken as not sending. */
+const STALLED_PINGS = 2
 /** Once linked this long, a drop retries at once rather than backing off. */
 const LINKED_MS = 30_000
 const RETRY_BASE_MS = 1000
@@ -1783,7 +1813,7 @@ const openBulk = (url: string, id: string) => {
     }
     // The core only beats on it; a pull fails once it's gone.
     const lost = Effect.forever(reader.pull)
-    return { writer, drained: sockets.drained, lost }
+    return { writer, sockets, lost }
   }).pipe(
     Effect.provide(sockets.layer),
     Effect.catchCause((cause) =>
@@ -1795,12 +1825,22 @@ const openBulk = (url: string, id: string) => {
   )
 }
 
+/** How often a link beats, how long silent is dead, and what looks at its sockets: a test's own. */
+const LINK = { beatMs: BEAT_MS, silentMs: SILENT_MS, look: socketsSeen }
+
+interface Linked {
+  /** When the core first answered. */
+  at: number | null
+  /** What this machine says of its sockets while one of them doesn't send. */
+  stalled: Promise<string> | null
+}
+
 /**
  * One link to the core at `url`, until it drops. `linked` is set once the core answers. True when
  * this host took another release in its place (release.ts), the core's before it said anything to
  * it or the next one as the deploy puts it in: it exits.
  */
-const link1 = (host: HostShape, url: string, linked: { at: number | null }) => {
+const link1 = (host: HostShape, url: string, linked: Linked, by: typeof LINK) => {
   const sockets = watchedSockets()
   return Effect.scoped(
     Effect.gen(function* dialing() {
@@ -1839,7 +1879,7 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) => {
               .split()
               .pipe(
                 Stream.runForEach((m) =>
-                  Effect.andThen(bulk.writer.write(JSON.stringify(m)), bulk.drained),
+                  Effect.andThen(bulk.writer.write(JSON.stringify(m)), bulk.sockets.drained),
                 ),
               )
       let heard = Date.now()
@@ -1889,9 +1929,17 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) => {
         // periodic: a heartbeat; the core echoes each, and a link silent past SILENT_MS is dead.
         for (;;) {
           yield* writer.write(JSON.stringify({ t: "beat" }))
-          yield* Effect.sleep(BEAT_MS)
-          if (Date.now() - heard > SILENT_MS) {
-            return yield* Effect.fail(linked.at === null ? "No answer" : "The core went quiet")
+          sockets.ping()
+          bulk?.sockets.ping()
+          yield* Effect.sleep(by.beatMs)
+          // Looked at while it's stalled, as nothing says why once the socket's gone.
+          const pings = [sockets, ...(bulk === null ? [] : [bulk.sockets])].map(
+            (s) => s.made.unanswered,
+          )
+          if (Math.max(...pings) < STALLED_PINGS) {
+            linked.stalled = null
+          } else if (Math.min(...pings) === 0) {
+            linked.stalled ??= by.look(url)
           }
           if (linked.at !== null && !announced) {
             announced = true
@@ -1916,11 +1964,26 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) => {
           last = now
         }
       })
-      // The bulk's socket going is the link going: both are dialed again together.
-      const bulkGone = bulk === null ? Effect.never : bulk.lost
+      const quiet = Effect.andThen(
+        silence(() => heard, by.silentMs),
+        Effect.suspend(() => Effect.fail(linked.at === null ? "No answer" : "The core went quiet")),
+      )
+      // The bulk's socket going is the link going: both are dialed again together. The core can't
+      // tell that one from a host with nothing to say: here its pings do. (The link's own the core
+      // drops, as it hears no beat.)
+      const bulkGone =
+        bulk === null
+          ? Effect.never
+          : Effect.raceFirst(
+              bulk.lost,
+              Effect.andThen(
+                silence(() => bulk.sockets.made.arrived, by.silentMs),
+                Effect.fail("The bulk's socket stopped sending"),
+              ),
+            )
       const ended = yield* Effect.raceFirst(
         Effect.raceFirst(out, Effect.raceFirst(bulkOut, bulkGone)),
-        Effect.raceFirst(inbound, Effect.raceFirst(beats, woke)),
+        Effect.raceFirst(inbound, Effect.raceFirst(beats, Effect.raceFirst(quiet, woke))),
       )
       return ended === true
     }),
@@ -1939,6 +2002,14 @@ export const droppedWhy = (heldMs: number, cause: Cause.Cause<unknown>) => {
   return `The link to the core dropped after ${Math.round(heldMs / 1000)} s: ${why.slice(0, 200)}`
 }
 
+/** A link dropped with one of its sockets not sending: what this machine said of them meanwhile. */
+const sayStalled = (seen: string) => {
+  const message = "One of the link's sockets to the core had stopped sending, the other hadn't"
+  console.warn(`${message}:\n${seen}`)
+  reportError({ surface: "host", message, stack: seen })
+  return null
+}
+
 /** Equal jitter on a doubling ceiling, as T3's supervisor waits between failed attempts. */
 const retryMs = (failures: number) => {
   const ceiling = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** failures)
@@ -1952,7 +2023,7 @@ const retryMs = (failures: number) => {
  * asked for each time, so a lost credential is renewed. Ends once the host has taken the core's
  * release in place of its own.
  */
-export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>) =>
+export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>, by = LINK) =>
   Effect.gen(function* keeping() {
     let failures = 0
     let reached = Date.now()
@@ -1981,11 +2052,12 @@ export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>
     for (;;) {
       const url = yield* address
       const shown = url.replace(/token=[^&]+/u, "token=…")
-      const linked: { at: number | null } = { at: null }
+      const linked: Linked = { at: null, stalled: null }
       // A core down for a restart (a deploy's swap) is retried quietly; only one still away past
       // DOWN_REPORTED_MS of this machine awake is a failure, logged as one and so reported.
-      const taken = yield* link1(host, url, linked).pipe(
+      const taken = yield* link1(host, url, linked, by).pipe(
         Effect.catchCause((cause) => {
+          void linked.stalled?.then(sayStalled)
           if (linked.at !== null) {
             return Effect.logInfo(droppedWhy(Date.now() - linked.at, cause)).pipe(Effect.as(false))
           }

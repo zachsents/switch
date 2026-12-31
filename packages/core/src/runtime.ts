@@ -58,13 +58,14 @@ import {
   Stream,
 } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
+import type { HttpServerRequest } from "effect/http"
 import type { Socket } from "effect/socket"
 
 import { CoreConfig } from "./config.ts"
 import type { App, ExtensionOptions } from "./config.ts"
 import { CredentialIssued, extensionToken, generations, hookToken } from "./credentials.ts"
 import { addPackage } from "./host.ts"
-import { decodeToCore, linkTime, pulledAt, SILENT_MS } from "./link.ts"
+import { decodeToCore, linkTime, pulledAt, silence, SILENT_MS } from "./link.ts"
 import { ExtensionDown, ExtensionUp } from "./extension-runs.ts"
 import type { Link, SpawnWrite, Spec, ToCore, ToHost } from "./link.ts"
 import { followTo, packFolder } from "./pack.ts"
@@ -1374,8 +1375,10 @@ export const hostInbound = <E>(pull: Effect.Effect<readonly ToCore[], E>) =>
     }
   })
 
-/** GET /hosts: a machine's extension host links in. One silent for SILENT_MS is dropped. */
-export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
+const ago = (at: number) => `${Math.round((Date.now() - at) / 1000)} s ago`
+
+/** A machine's extension host links in. One silent for `silentMs` is dropped. */
+const linkedFor = (silentMs: number) => (request: HttpServerRequest.HttpServerRequest) =>
   Effect.gen(function* linking() {
     const runtime = yield* Runtime
     const c = yield* CoreConfig
@@ -1401,21 +1404,28 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
             }),
           ),
         )
+        let machine = "A host"
         let heard = Date.now()
         // Its bulk (the extensions' traffic) comes by a socket of its own once the host opens it.
         const bulkId = crypto.randomUUID()
+        let bulkHeard = 0
         const inbound = yield* hostInbound(
           reader.pull.pipe(
             Effect.map((frames) => {
               heard = Date.now()
-              return decodedFrames(frames)
+              const ms = decodedFrames(frames)
+              machine = ms.find((m) => m.t === "hello")?.machine ?? machine
+              return ms
             }),
           ),
         )
         const over = yield* Deferred.make<boolean>()
         bulkSockets.set(bulkId, {
+          // Never as the link's own `heard`. Dec 30: a Mac's link stopped sending while its bulk
+          // still came, so for 16 minutes the core took it as linked and placed turns there, each
+          // waiting on answers that were stuck in it.
           put: (ms) => {
-            heard = Date.now()
+            bulkHeard = Date.now()
             inbound.put(ms)
           },
           ended: Deferred.await(over),
@@ -1439,19 +1449,25 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
           heard: () => heard,
           receive: inbound.receive,
         }
-        // Silent: a deadline each frame moves on, looked at only once it's reached.
-        const silent: Effect.Effect<void> = Effect.suspend(() => {
-          const left = heard + SILENT_MS - Date.now()
-          return left < 0 ? Effect.void : Effect.andThen(Effect.sleep(left + 1), silent)
-        })
+        const silent = Effect.andThen(
+          silence(() => heard, silentMs),
+          Effect.suspend(() => {
+            const bulk = bulkHeard === 0 ? "" : `, its bulk ${ago(bulkHeard)}`
+            return Effect.logInfo(`${machine}: link dropped, last heard ${ago(heard)}${bulk}`)
+          }),
+        )
         // Its release before anything else: a host on another takes it before its hello.
         link.send({ ...releaseOf(c.dir), bulk: bulkId })
         yield* Effect.raceFirst(runtime.serve(link), silent)
       }),
     ).pipe(Effect.ignore)
     return HttpServerResponse.empty()
-  }),
-)
+  })
+
+/** GET /hosts, dropping a host silent for SILENT_MS (shorter in tests). */
+export const linkRoute = (silentMs = SILENT_MS) =>
+  HttpRouter.add("GET", "/hosts", linkedFor(silentMs))
+export const hostsRoute = linkRoute()
 
 /**
  * GET /hosts/bulk?link=<id>: a linked host's bulk socket (the extensions' traffic), apart from its

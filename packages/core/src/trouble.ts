@@ -67,8 +67,8 @@ export const pushWorks = Effect.gen(function* resolving() {
 const UNREACHABLE = "turn-host:unreachable"
 
 /**
- * No turn host is heard (each machine that takes turns asleep, its link quiet): one surprise
- * naming them, while work waits. It closes once one takes a turn again (`machines` empty).
+ * Work waits for turn hosts not heard (asleep, their links quiet): one surprise naming them, however
+ * many turns wait and are looked at. It closes once none does (`machines` empty).
  */
 export const turnHostsUnreachable = (machines: readonly string[]) =>
   (machines.length === 0
@@ -79,7 +79,7 @@ export const turnHostsUnreachable = (machines: readonly string[]) =>
           space: HOME,
           thread: null,
           kind: "stopped",
-          text: `No turn host is reachable: ${machines.join(", ")} not heard (asleep or its link quiet); turns wait for one`,
+          text: `Turns wait for a host not heard (asleep or its link quiet): ${machines.join(", ")}`,
           count: true,
         },
         // Raised from where sessions place turns, so it can't kick one: its wake waits in the

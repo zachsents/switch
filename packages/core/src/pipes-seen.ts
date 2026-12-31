@@ -14,12 +14,12 @@ const FIONREAD = process.platform === "darwin" ? "0x4004667f" : "0x541B"
 /** Opened without blocking and never read: what's in the pipe stays for its reader. */
 const PERL = `use Fcntl; for my $p (@ARGV) { my $n = -1; if (sysopen(my $f, $p, O_RDONLY | O_NONBLOCK)) { my $b = pack("L", 0); $n = unpack("L", $b) if ioctl($f, ${FIONREAD}, $b); close($f) } print "$n\\n" }`
 
-const run = async (argv: readonly string[]) => {
+/** What a program says; one stuck holds up whoever asks no more than `ms`. */
+export const run = async (argv: readonly string[], ms = 3000) => {
   const p = Bun.spawn([...argv], { stdout: "pipe", stderr: "ignore" })
-  // A stuck child holds up the stop no more than this.
   const stuck = setTimeout(() => {
     p.kill()
-  }, 3000)
+  }, ms)
   const out = await new Response(p.stdout).text()
   clearTimeout(stuck)
   return out

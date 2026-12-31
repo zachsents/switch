@@ -6,7 +6,7 @@ import { InstalledAgent } from "@switch/agent/acp-install"
 // their stdio relayed here, as T3 Code runs a thread in a remote environment's own server.
 import { ErrorReported } from "@switch/brain"
 import { SUBSCRIPTIONS } from "@switch/models"
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import type { Stream } from "effect"
 
 export const spec = Schema.Struct({
@@ -294,11 +294,24 @@ export const SILENT_MS = 75_000
  */
 export const QUIET_MS = 45_000
 
+/**
+ * Ends once `last` is `ms` ago: a deadline each word from the far end moves on, looked at only once
+ * it's reached.
+ */
+export const silence = (last: () => number, ms: number): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    const left = last() + ms - Date.now()
+    return left < 0 ? Effect.void : Effect.andThen(Effect.sleep(left + 1), silence(last, ms))
+  })
+
 /** One host's link, as the core holds it. */
 export interface Link {
   readonly send: (m: ToHost, trace?: SpawnWrite) => void
   readonly receive: Stream.Stream<ToCore>
-  /** When anything last came over it (ms); unset for one that's never quiet (the core's own). */
+  /**
+   * When anything last came over its own socket, not the bulk's (ms); unset for one that's never
+   * quiet (the core's own).
+   */
   readonly heard?: () => number
   /** A host's side: its bulk from now on, for a socket of its own (host.ts `Outbound.split`). */
   readonly split?: () => Stream.Stream<ToCore>
