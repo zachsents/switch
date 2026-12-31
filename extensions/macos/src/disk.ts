@@ -110,6 +110,7 @@ interface ToolCache {
 const TOOL_CACHES: readonly ToolCache[] = [
   { name: "uv's cache", path: ".cache/uv", trim: ["uv", "cache", "prune"], users: ["uv", "uvx"] },
   { name: "Bun's cache", path: ".bun/install/cache", cloned: true },
+  { name: "Bun's compiled code", path: "Library/Caches/bun/@t@" },
   { name: "Cargo's unpacked crates", path: ".cargo/registry/src", users: ["cargo", "rustc"] },
   { name: "Cargo's git checkouts", path: ".cargo/git/checkouts", users: ["cargo", "rustc"] },
   { name: "npm's cache", path: ".npm/_cacache", users: ["npm", "npx"] },
@@ -132,12 +133,17 @@ const KEPT: readonly (readonly [string, string])[] = [
   ["Xcode's device support", "Library/Developer/Xcode/iOS DeviceSupport"],
   ["Xcode's archives", "Library/Developer/Xcode/Archives"],
   ["Cargo's registry index and downloads", ".cargo/registry/cache"],
+  ["Cargo's git clones", ".cargo/git/db"],
   ["Rust toolchains", ".rustup/toolchains"],
   ["Hugging Face models", ".cache/huggingface"],
   ["PyTorch models", ".cache/torch"],
   ["Ollama models", ".ollama/models"],
   ["Playwright's browsers", "Library/Caches/ms-playwright"],
   ["iCloud's CloudKit cache", "Library/Caches/CloudKit"],
+  // A profile's data disk outlives `colima delete` without `--data`.
+  ["Colima's VMs", ".colima/_lima"],
+  ["SST's provider plugins", "Library/Application Support/sst/plugins"],
+  ["scratch folders", "scratch"],
 ]
 
 /** Where macOS stages an update it downloaded: <volume>/cryptex1/proposed under Preboot. */
@@ -204,7 +210,7 @@ const SETTLED = HOUR
 const cacheSizes = async (caches: readonly ToolCache[]) => {
   const at = (c: ToolCache) => path.join(home, c.path)
   const real = new Map<string, number>()
-  for (const c of caches.filter((x) => x.cloned === true)) {
+  for (const c of caches.filter((x) => x.cloned === true && existsSync(at(x)))) {
     const packages = await unshared(at(c))
     if (packages !== null) {
       real.set(
@@ -298,27 +304,23 @@ export interface Census {
   readonly unreadable: readonly string[]
 }
 
-/** What holds the disk now, biggest first. */
+/** What holds the disk now, biggest first; a place that's empty or gone counts 0. */
 export const census = async (
   buildFolders: readonly string[],
   preboot = PREBOOT,
 ): Promise<Census> => {
-  const caches = TOOL_CACHES.filter((c) => existsSync(path.join(home, c.path)))
-  const kept = KEPT.filter(([, p]) => existsSync(path.join(home, p)))
-  const cached = await cacheSizes(caches)
-  const measure = await sizes([...kept.map(([, p]) => path.join(home, p)), ...buildFolders])
+  const cached = await cacheSizes(TOOL_CACHES)
+  const measure = await sizes([...KEPT.map(([, p]) => path.join(home, p)), ...buildFolders])
   const staged = await stagedUpdates(preboot)
   const holders: Holder[] = [
-    ...(staged.bytes > 0
-      ? [{ name: STAGED_UPDATE, path: staged.path, bytes: staged.bytes, clears: false }]
-      : []),
-    ...caches.map((c) => ({
+    { name: STAGED_UPDATE, path: staged.path, bytes: staged.bytes, clears: false },
+    ...TOOL_CACHES.map((c) => ({
       name: c.name,
       path: `~/${c.path}`,
       bytes: cached(c),
       clears: true,
     })),
-    ...kept.map(([name, p]) => ({
+    ...KEPT.map(([name, p]) => ({
       name,
       path: `~/${p}`,
       bytes: measure(path.join(home, p)),
@@ -500,7 +502,11 @@ export const outlook = (file: string) => {
     return { falling, over: line.over, under, inDays }
   }
 
-  /** What grew since the oldest census of the last three days, counting what was cleared meanwhile. */
+  /**
+   * What grew since the oldest census of the last three days, counting what was cleared meanwhile.
+   * A census holds every place it measures, the empty ones at 0: one missing from the older census
+   * wasn't measured then, so its size now isn't growth.
+   */
   const grew = (): { readonly grew: readonly Grew[]; readonly over: number } | null => {
     const latest = h.census.at(-1)
     if (latest === undefined) {
@@ -522,6 +528,7 @@ export const outlook = (file: string) => {
     }
     const names = new Set([...Object.keys(now), ...clearedBy.keys()])
     const out = [...names]
+      .filter((name) => name in before || clearedBy.has(name))
       .map((name) => {
         const c = clearedBy.get(name) ?? 0
         return { name, bytes: (now[name] ?? 0) - (before[name] ?? 0) + c, cleared: c }
