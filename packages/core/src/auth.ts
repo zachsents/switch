@@ -604,6 +604,14 @@ const redeem = HttpRouter.add("POST", "/pair/redeem", (request) =>
   }),
 )
 
+/** Where another machine reaches this core: its tailnet name when it listens everywhere. */
+const reachedAt = CoreConfig.pipe(
+  Effect.map((c) => {
+    const host = c.host === "0.0.0.0" || c.host === "::" ? c.machine : c.host
+    return `http://${host}:${c.port}`
+  }),
+)
+
 const Offer = Schema.Struct({ scopes: Schema.optionalKey(Schema.Array(Schema.String)) })
 
 /** POST /auth/offer: a one-time code for a QR that pairs a device at once. */
@@ -617,10 +625,7 @@ const offer = HttpRouter.add("POST", "/auth/offer", (request) =>
     const code = newToken()
     const until = Date.now() + OFFER_MS
     yield* dispatch("credential.offer", { id: newId(), hash: hashOf(code), scopes, until })
-    // Where a phone reaches this core: its tailnet name when it listens everywhere.
-    const c = yield* CoreConfig
-    const host = c.host === "0.0.0.0" || c.host === "::" ? c.machine : c.host
-    return json({ offer: code, until, core: `http://${host}:${c.port}` })
+    return json({ offer: code, until, core: yield* reachedAt })
   }),
 )
 
@@ -702,11 +707,19 @@ const rotate = HttpRouter.add("POST", "/auth/rotate", (request) =>
   }),
 )
 
-/** GET /auth/self: whether this credential is still good, and what it may do. */
+/**
+ * GET /auth/self: whether this credential is still good, what it may do, and where the core is
+ * reached itself (`core`), unless only its own machine can: a device paired at an address it has
+ * since moved from learns the new one here.
+ */
 const whoami = HttpRouter.add("GET", "/auth/self", (request) =>
   Effect.gen(function* asking() {
     const caller = yield* callerOf(request)
-    return json(caller ?? { id: "", kind: "none", scopes: [] })
+    const { host } = yield* CoreConfig
+    return json({
+      ...(caller ?? { id: "", kind: "none", scopes: [] }),
+      ...(loopback(host) || host === "localhost" ? {} : { core: yield* reachedAt }),
+    })
   }),
 )
 

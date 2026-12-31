@@ -65,6 +65,11 @@ nonisolated struct Missed: Sendable {
 /// first being the one used. One still on its way gets another beside it too. In front it's asked
 /// too when it's been quiet, or leaves something sent unanswered: nothing tells of a network that's
 /// gone. A slow one isn't quiet: what's long comes in pieces.
+///
+/// Where there are two ways to the core (`Credential.ways`), one that's silent, late or didn't come up
+/// has the other tried beside it: another machine, which Tailscale keeps a path of its own to. One
+/// that dies is trusted for 6.5 s more (magicsock's trustUDPAddrDuration) before its relay is used;
+/// one that's been idle goes by both at once.
 @MainActor
 final class Sync: NSObject, URLSessionWebSocketDelegate {
   enum Link: Equatable { case connecting, open, down }
@@ -84,7 +89,9 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   /// The space on screen: a snapshot has more of its chat.
   var front: () -> String = { HOME }
 
-  let credential: Credential
+  private(set) var credential: Credential
+  /// The way to the core that last opened: what goes over HTTP goes by it too.
+  private(set) var way: URL
   let source: String
 
   private static let retryBase = 1.0
@@ -108,6 +115,9 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   /// A dial begun longer ago than this gets another beside it on a wakeup: it may have gone out on a
   /// network that's gone.
   private static let oldDial = 1.0
+  /// One not open by then has the other way tried beside it.
+  private static let late = 2.0
+  private static let few = 3
   /// A snapshot that replaces what's held waits this long, and until nothing sent is unanswered.
   private static let calm = 1.0
 
@@ -121,6 +131,8 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   /// One dial, and the socket that came of it.
   private final class Socket {
     let task: URLSessionWebSocketTask
+    /// The way to the core it goes by.
+    let way: URL
     let dialed = Date()
     var opened: Date?
     /// When it last said anything.
@@ -133,7 +145,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     /// The pieces of a long message so far (the core's `inPieces`).
     private var pieces = Data()
 
-    init(_ task: URLSessionWebSocketTask) { self.task = task }
+    init(_ task: URLSessionWebSocketTask, by way: URL) { (self.task, self.way) = (task, way) }
 
     /// It's been up a while.
     var settled: Bool { opened.map { Date().timeIntervalSince($0) >= Sync.backoffResetAfter } ?? false }
@@ -159,8 +171,11 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
 
   private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
   private var socket: Socket?
-  /// One that hasn't answered, or hasn't opened yet, while another is dialed: used should it come first.
-  private var doubted: Socket?
+  /// Those that haven't answered, or haven't opened yet, while another is dialed: whichever comes
+  /// first is used.
+  private var doubted: [Socket] = []
+  /// What was on its way before then, as of the last wakeup, may have gone with its network.
+  private var woken = Date.distantPast
   /// How far the log has been read, in what's held.
   private(set) var cursor: Int?
   /// What's held is from a previous core or build of the app: replaced once nothing waits.
@@ -196,11 +211,36 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   private var doubting = false
   private static let checks = 3
   private static let checkEvery = 5.0
+  /// The core's been asked where it's reached.
+  private var learned = false
 
   init(credential: Credential, source: String) {
     self.credential = credential
+    way = credential.ways[0]
     self.source = source
     super.init()
+  }
+
+  /// Asks the core, once a run, where it's reached itself, and keeps that as another way to it, the
+  /// first from the next run on, once it's the one that answers there.
+  func learn() {
+    guard !learned, !stopped else { return }
+    learned = true
+    Task {
+      guard let said = (try? await get("auth/self")).flatMap(JSON.parse), let me = said["id"].string else { return learned = false }
+      var own = said["core"].string.flatMap(Credential.coreURL)
+      if own == credential.core { own = nil }
+      guard own != credential.own else { return }
+      if let own {
+        var r = Credential(core: own, token: credential.token).request("auth/self")
+        r.timeoutInterval = 10
+        let there = (try? await URLSession.shared.data(for: r)).flatMap { JSON.parse($0.0) }
+        guard there?["id"].string == me else { return learned = false }
+      }
+      guard !stopped else { return }
+      credential.own = own
+      credential.save()
+    }
   }
 
   /// A GET of the core's HTTP (its widgets, passes) with this phone's token; a 401 that holds unpairs.
@@ -218,7 +258,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     request.httpMethod = "POST"
     request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
     request.httpBody = body
-    let (data, response) = try await Blobs.session.data(for: request)
+    let (data, response) = try await Blobs.session.data(for: Blobs.by(request))
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     if status == 401 { unauthorized() }
     guard status == 200 else {
@@ -239,7 +279,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
         guard let self, !self.stopped else { return }
         var r = self.credential.request("auth/self")
         r.timeoutInterval = 10
-        let status = (try? await Blobs.session.data(for: r)).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
+        let status = (try? await Blobs.session.data(for: Blobs.by(r))).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
         if status != 401 {
           self.doubting = false
           return
@@ -257,9 +297,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     for o in observers { NotificationCenter.default.removeObserver(o) }
     observers = []
     for t in [retry, down?.timer, minding, refreshing] { t?.cancel() }
-    socket?.close()
-    doubted?.close()
-    (socket, doubted) = (nil, nil)
+    use(nil)
     let all = waiting.values
     waiting = [:]
     order = []
@@ -333,8 +371,8 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
 
   // MARK: The socket
 
-  private func dial() -> Socket {
-    var c = URLComponents(url: credential.core, resolvingAgainstBaseURL: false)!
+  private func dial(by way: URL) -> Socket {
+    var c = URLComponents(url: way, resolvingAgainstBaseURL: false)!
     c.scheme = c.scheme == "https" ? "wss" : "ws"
     c.path = "/"
     var query = [
@@ -346,19 +384,24 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
     let t = session.webSocketTask(with: request)
     t.maximumMessageSize = 64 << 20
-    let s = Socket(t)
+    let s = Socket(t, by: way)
     t.resume()
     Net.shared.dialed()
     receive(s)
     s.limit = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(Self.establishment))
+      try? await Task.sleep(for: .seconds(Self.late))
+      if !Task.isCancelled { self?.late(s) }
+      try? await Task.sleep(for: .seconds(Self.establishment - Self.late))
       guard !Task.isCancelled, s.opened == nil else { return }
       self?.lost(s)
     }
     return s
   }
 
-  private func open() {
+  /// The way to go: the one that last opened, or, once `tried` hasn't done, the other.
+  private func way(after tried: URL?) -> URL { tried.map { tried in credential.ways.first { $0 != tried } ?? tried } ?? way }
+
+  private func open(after tried: URL? = nil) {
     retry?.cancel()
     retry = nil
     socket?.close()
@@ -366,23 +409,49 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     guard !stopped else { return }
     if link != .down { setLink(.connecting) }
     expect(within: Self.silenceShows)
-    socket = dial()
+    socket = dial(by: way(after: tried))
   }
 
+  /// One dialed a while ago still isn't open: the other way is tried beside it, if there's one that
+  /// isn't being tried since the last wakeup.
+  private func late(_ s: Socket) {
+    let other = way(after: s.way)
+    guard s === socket, s.opened == nil, other != s.way,
+      !doubted.contains(where: { $0.opened == nil && $0.way == other && $0.dialed >= woken })
+    else { return }
+    aside(s)
+    socket = dial(by: other)
+  }
+
+  /// Another's dialed beside one that may be gone, which is used should it come after all: one on its
+  /// way isn't begun again, but for the last when there's a few of them.
+  private func aside(_ s: Socket) {
+    socket = nil
+    if s.opened == nil, doubted.count(where: { $0.opened == nil }) >= Self.few { s.close() } else { doubted.append(s) }
+  }
+
+  /// The one that's used from here on: done with any other.
+  private func use(_ s: Socket?) {
+    for other in all where other !== s { other.close() }
+    (socket, doubted) = (s, [])
+  }
+
+  private var all: [Socket] { doubted + [socket].compactMap(\.self) }
+
   /// Whether what a socket says still counts.
-  private func uses(_ s: Socket) -> Bool { !stopped && (s === socket || s === doubted) }
+  private func uses(_ s: Socket) -> Bool { !stopped && all.contains { $0 === s } }
 
   nonisolated func urlSession(
     _ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?
   ) {
-    MainActor.assumeIsolated { for s in [self.socket, self.doubted] { if let s, s.task === webSocketTask { self.didOpen(s) } } }
+    MainActor.assumeIsolated { if let s = self.all.first(where: { $0.task === webSocketTask }) { self.didOpen(s) } }
   }
 
   nonisolated func urlSession(
     _ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
     reason: Data?
   ) {
-    MainActor.assumeIsolated { for s in [self.socket, self.doubted] { if let s, s.task === webSocketTask { self.lost(s) } } }
+    MainActor.assumeIsolated { if let s = self.all.first(where: { $0.task === webSocketTask }) { self.lost(s) } }
   }
 
   /// One dialed is open: one that never answered is done with, and any other on its way.
@@ -390,21 +459,19 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     s.opened = Date()
     s.heard = Date()
     s.limit?.cancel()
-    if s === doubted {
-      retry?.cancel()
-      retry = nil
-      (socket, doubted) = (s, socket)
-    }
-    let quiet = doubted.map { $0.opened != nil && !$0.settled } ?? false
+    retry?.cancel()
+    retry = nil
+    let quiet = all.contains { $0 !== s && $0.opened != nil && !$0.settled }
     hushed = quiet ? min(hushed + 1, Self.hushedMost) : 0
-    doubted?.close()
-    doubted = nil
-    Net.shared.connected()
+    use(s)
+    let moved = s.way != way
+    way = s.way
+    Net.shared.connected(own: credential.own.map { $0 == way }, moved: moved)
     downSince = nil
     lastFailure = ""
     reached()
     tell(s)
-    if connected { onReplaced(s.dialed) }
+    if connected || moved { onReplaced(s.dialed) }
     connected = true
   }
 
@@ -537,7 +604,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     guard uses(s) else { return }
     s.close()
     // Another's being dialed in its place already.
-    if s === doubted { return doubted = nil }
+    if s !== socket { return doubted.removeAll { $0 === s } }
     socket = nil
     let failed = s.opened == nil
     if failed {
@@ -559,17 +626,18 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     if s.settled { failures = 0 }
     let delay: Double
     if failed {
-      let ceiling = min(Self.retryMax, Self.retryBase * pow(2, Double(failures + 1)))
-      delay = ceiling / 2 + ceiling / 2 * Double.random(in: 0...1)
+      let ceiling = min(Self.retryMax, Self.retryBase * pow(2, Double(failures / credential.ways.count + 1)))
       failures += 1
+      // Longer each time, once every way there is has been tried.
+      delay = failures.isMultiple(of: credential.ways.count) ? ceiling / 2 + ceiling / 2 * Double.random(in: 0...1) : Self.lossRetry
     } else {
       delay = Self.lossRetry
     }
-    if doubted == nil { expect(within: Self.dropShows) }
+    if doubted.isEmpty { expect(within: Self.dropShows) }
     retry = Task { [weak self] in
       try? await Task.sleep(for: .seconds(delay))
       guard let self, !Task.isCancelled else { return }
-      self.open()
+      self.open(after: failed ? s.way : nil)
     }
   }
 
@@ -579,22 +647,23 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   func wake(_ reason: Wakeup) {
     guard started, !stopped else { return }
     if reason == .offline { return expect(within: Self.dropShows) }
-    (failures, hushed) = (0, 0)
+    (failures, hushed, woken) = (0, 0, Date(timeIntervalSinceNow: -Self.oldDial))
     // What was expected before then is no word on now.
     forgive()
     if reason == .activeLong {
-      // In doubt before then, it isn't worth asking again.
-      doubted?.close()
-      doubted = nil
+      // In doubt before then, they aren't worth asking again.
+      for s in doubted { s.close() }
+      doubted = []
     }
     if let s = socket, s.opened != nil {
       ask(s, sure: reason != .activeProbe, patience: reason == .activeLong ? 0 : Self.shortPatience)
     } else if let s = socket, Date().timeIntervalSince(s.dialed) <= Self.oldDial {
       expect(within: Self.silenceShows)
     } else {
-      // One dialed a while ago may be gone with its network, or about to open: it isn't begun again.
-      if doubted == nil { (doubted, socket) = (socket, nil) }
-      open()
+      // One dialed a while ago may be gone with its network, or about to open.
+      let tried = (socket ?? doubted.last)?.way
+      if let s = socket { aside(s) }
+      open(after: tried)
     }
     confirm()
   }
@@ -608,8 +677,25 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     Task { if (try? await page("entries", ["thread": "", "seqs": []])) != nil, asks == this { onCurrent() } }
   }
 
+  /// What went out over HTTP has had nothing back for a while: with another way to go, the socket's
+  /// asked if it's there, once it's been as quiet.
+  func doubt() {
+    guard credential.ways.count > 1, let s = socket, s.opened != nil, s.asked == nil,
+      Date().timeIntervalSince(s.heard) >= Self.unanswered
+    else { return }
+    ask(s, sure: false, patience: patience(for: s))
+  }
+
+  /// How long a quiet one has to answer in front: with another way to go it's worth less of a wait,
+  /// unless a file's on the link. Longer each time those before it went quiet too.
+  private func patience(for s: Socket) -> Double {
+    let first = credential.ways.count > 1 && !Blobs.busy ? Self.shortPatience : Self.quietPatience
+    return first * (s.settled ? 1 : pow(2, Double(hushed)))
+  }
+
   /// Asks a socket if it's there: with no answer in `patience`, another is dialed beside it, and
-  /// whichever's heard from first is used.
+  /// whichever's heard from first is used. With none given it's iOS that likely took the socket, not
+  /// the link: the same way again, which leaves the other fresh should the link go next.
   private func ask(_ s: Socket, sure: Bool, patience: Double) {
     let at = Date()
     s.asked = Asked(at: at, sure: sure)
@@ -624,8 +710,8 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     Task { [weak self] in
       if patience > 0 { try? await Task.sleep(for: .seconds(patience)) }
       guard let self, self.socket === s, s.asked?.at == at else { return }
-      self.doubted = s
-      self.socket = self.dial()
+      self.aside(s)
+      self.socket = self.dial(by: patience > 0 ? self.way(after: s.way) : s.way)
     }
   }
 
@@ -633,11 +719,10 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   private func answered(_ s: Socket) {
     s.asked = nil
     s.heard = Date()
-    if s === doubted {
+    if s !== socket {
       retry?.cancel()
       retry = nil
-      socket?.close()
-      (socket, doubted) = (s, nil)
+      use(s)
     }
     reached()
     tell(s)
@@ -659,7 +744,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
         } else if UIApplication.shared.applicationState == .background {
           return
         } else {
-          if s.asked == nil { self.ask(s, sure: false, patience: Self.quietPatience * (s.settled ? 1 : pow(2, Double(self.hushed)))) }
+          if s.asked == nil { self.ask(s, sure: false, patience: self.patience(for: s)) }
           try? await Task.sleep(for: .seconds(Self.quietPatience))
         }
       }
@@ -678,7 +763,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   }
 
   /// The sockets that take what's sent: one that hasn't answered may be there yet.
-  private var live: [Socket] { [doubted, socket].compactMap(\.self).filter { $0.opened != nil } }
+  private var live: [Socket] { all.filter { $0.opened != nil } }
 
   /// Once to each socket.
   private func write(_ message: JSON, as id: String, to s: Socket) {

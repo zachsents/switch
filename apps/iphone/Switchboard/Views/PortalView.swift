@@ -32,7 +32,7 @@ struct PortalWeb: UIViewRepresentable {
     view.isUserInteractionEnabled = !watch
     view.accessibilityIdentifier = watch ? "portal.preview" : "portal.screen"
     context.coordinator.onEnd = onEnd
-    var url = URLComponents(url: credential.core.appending(path: "portal"), resolvingAgainstBaseURL: false)
+    var url = URLComponents(url: Blobs.by(credential.core.appending(path: "portal")), resolvingAgainstBaseURL: false)
     var hash = URLComponents()
     hash.queryItems = [URLQueryItem(name: "item", value: item), URLQueryItem(name: "token", value: credential.token)]
       + (watch ? [URLQueryItem(name: "watch", value: "1")] : [])

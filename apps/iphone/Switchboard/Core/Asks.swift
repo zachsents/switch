@@ -46,7 +46,7 @@ extension Phone {
     request.httpMethod = "POST"
     request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
     request.httpBody = JSON.object(["enc": .string(sealed.enc), "ct": .string(sealed.ct)]).data
-    let (data, response) = try await Blobs.session.data(for: request)
+    let (data, response) = try await Blobs.session.data(for: Blobs.by(request))
     guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
       let said = String(decoding: data, as: UTF8.self)
       throw Sync.Rejected(reason: said.isEmpty ? "Didn't go through" : said)

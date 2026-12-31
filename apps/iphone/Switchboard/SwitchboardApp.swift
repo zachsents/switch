@@ -265,7 +265,9 @@ final class Phone {
     guard let seconds else { return }
     idling = Task {
       try? await Task.sleep(for: .seconds(seconds))
-      if !Task.isCancelled { Outbox.shared.idle = true }
+      guard !Task.isCancelled else { return }
+      Outbox.shared.idle = true
+      sync?.learn()
     }
   }
 
@@ -320,7 +322,8 @@ final class Phone {
     var r = credential.request("auth/self")
     r.httpMethod = "DELETE"
     r.timeoutInterval = 5
-    Task { _ = try? await URLSession.shared.data(for: r) }
+    r = Blobs.by(r)
+    Task { [r] in _ = try? await URLSession.shared.data(for: r) }
   }
 
   /// The credential is gone (unpaired here, or revoked: the core said 401).

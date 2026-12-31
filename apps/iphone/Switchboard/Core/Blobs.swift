@@ -128,7 +128,16 @@ enum Blobs {
   }
 
   /// Whether it's the core that serves it.
-  static func ours(_ url: URL) -> Bool { base.map { url.host() == $0.host() && url.port == $0.port } == true }
+  static func ours(_ url: URL) -> Bool { credential?.ours(url) == true }
+
+  /// A URL of the core's by the way that's reached it last (`Sync.way`), for as it's asked for.
+  static func by(_ url: URL) -> URL { Phone.shared.sync.map { $0.credential.url(url, by: $0.way) } ?? url }
+
+  static func by(_ request: URLRequest) -> URLRequest {
+    var request = request
+    request.url = request.url.map { by($0) }
+    return request
+  }
 
   /// A picture to be drawn at most `side` pixels long: of one of the core's blobs, its small copy (a
   /// screenshot's is a tenth of it, seconds sooner on a bad link); any other link as it is.
@@ -147,7 +156,7 @@ enum Blobs {
   /// What pictures come over, a few at a time so the first are in soon and the socket keeps its share
   /// of a bad link; kept on disk, so one drawn once is there with no network.
   private static var pictures = drawing()
-  private static let drawn = URLCache(memoryCapacity: 4 << 20, diskCapacity: 256 << 20, directory: URL.cachesDirectory.appending(path: "pictures"))
+  nonisolated private static let drawn = URLCache(memoryCapacity: 4 << 20, diskCapacity: 256 << 20, directory: URL.cachesDirectory.appending(path: "pictures"))
 
   private static func drawing() -> URLSession {
     let config = URLSessionConfiguration.default
@@ -159,9 +168,13 @@ enum Blobs {
   /// A picture's bytes, asked for again when the link drops them, for as long as whoever asks is
   /// there (`waiting` told each time). None when there's no such picture.
   static func picture(_ url: URL, waiting: () -> Void) async -> Data? {
+    if ours(url), let sync = Phone.shared.sync, let had = await had(sync.credential.ways.filter { $0 != sync.way }.map { sync.credential.url(url, by: $0) }) {
+      return had
+    }
     for go in 0... {
       do {
-        let (data, response) = try await move { try await pictures.data(from: url, delegate: $0) }
+        let it = Moving(by(url))
+        let (data, response) = try await move(it) { try await pictures.data(from: it.url, delegate: it) }
         return (response as? HTTPURLResponse)?.statusCode == 200 ? data : nil
       } catch {
         if Task.isCancelled { return nil }
@@ -172,6 +185,11 @@ enum Blobs {
       if Task.isCancelled { return nil }
     }
     return nil
+  }
+
+  /// A picture drawn before that came by one of these.
+  @concurrent nonisolated static func had(_ urls: [URL]) async -> Data? {
+    urls.lazy.compactMap { drawn.cachedResponse(for: URLRequest(url: $0)) }.first { ($0.response as? HTTPURLResponse)?.statusCode == 200 }?.data
   }
 
   /// A model to draw, as a file under its own name, fetched once: its light copy, a few MB however
@@ -191,34 +209,79 @@ enum Blobs {
   /// A request with a file's bytes, up or down.
   nonisolated private final class Moving: NSObject, URLSessionTaskDelegate {
     let begun = Date()
+    /// What it's for, by the way it goes.
+    let url: URL
     private let task = Mutex<URLSessionTask?>(nil)
+    /// How much had come and gone when it was last seen to move, if it has.
+    @MainActor private(set) var moved: (bytes: Int64, at: Date)?
+
+    init(_ url: URL) { self.url = url }
 
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { self.task.withLock { $0 = task } }
 
-    func end() {
-      let task = task.withLock { $0 }
-      if let down = task as? URLSessionDownloadTask { down.cancel { _ in } } else { task?.cancel() }
+    /// One going up. The phone's own buffers take more of it at once than a slow link sends in a
+    /// minute, so whether it moves doesn't show.
+    var up: Bool { task.withLock { $0 is URLSessionUploadTask } }
+
+    @MainActor func look() {
+      let bytes = task.withLock { $0.map { $0.countOfBytesReceived + $0.countOfBytesSent } ?? 0 }
+      if bytes != moved?.bytes ?? 0 { moved = (bytes, Date()) }
     }
+
+    /// Nothing of it has come for a while; or some has.
+    @MainActor var stands: Bool { -(moved?.at ?? begun).timeIntervalSinceNow >= Blobs.still }
+    @MainActor var moves: Bool { moved != nil && !stands }
+
+    func end() { task.withLock { $0 }?.cancel() }
   }
 
   private static var moving: Set<Moving> = []
+  /// The link has a file on it, which the answer to anything else comes after when it's slow.
+  static var busy: Bool { moving.contains { $0.up || $0.moves } }
+  private static var minding: Task<Void, Never>?
+  /// How long one may stand still before the link's in doubt.
+  nonisolated private static let still = 2.0
+  private static let lookEvery = 0.5
 
   /// One whose link goes ends as soon as the socket finds out (`goOn`), as if cancelled: its own
   /// connection says nothing for minutes, and a phone's holds more than a slow link sends in one.
-  private static func move<T>(_ ask: (Moving) async throws -> T) async throws -> T {
-    let it = Moving()
+  private static func move<T>(_ it: Moving, _ ask: () async throws -> T) async throws -> T {
     moving.insert(it)
     defer { moving.remove(it) }
-    return try await ask(it)
+    mind()
+    return try await ask()
+  }
+
+  /// With another way to the core, looks after what's on its way: when some of what's to come by the
+  /// one in use stands still and none of it moves, whether the link has gone is the socket's to find
+  /// out (`Sync.doubt`), unless one's going up, which on a slow link all else waits behind. One that
+  /// goes by the way that isn't in use any more ends when it stands still.
+  private static func mind() {
+    guard minding == nil, let sync = Phone.shared.sync, sync.credential.ways.count > 1 else { return }
+    minding = Task {
+      defer { minding = nil }
+      while !moving.isEmpty {
+        for m in moving { m.look() }
+        for m in moving where by(m.url) != m.url && m.stands { m.end() }
+        let due = moving.filter { ours($0.url) && by($0.url) == $0.url }
+        if due.contains(where: \.stands), !due.contains(where: \.moves), !moving.contains(where: \.up) { Phone.shared.sync?.doubt() }
+        try? await Task.sleep(for: .seconds(lookEvery))
+      }
+    }
   }
 
   /// The core's reached by a socket dialed at `at`, in place of one that went: what went out before
   /// then is as gone, and goes on from there. So are the connections kept open for more, which can't
-  /// tell: what goes out on one hears nothing for a minute, so all from here on gets new ones.
+  /// tell: what goes out on one hears nothing for a minute, so all from here on gets new ones. When it's
+  /// the other way that came up, what has gone on coming since is left to: the one it's on was only slow.
   static func goOn(since at: Date) {
     let old = [session, pictures]
     (session, pictures) = (URLSession(configuration: .default), drawing())
-    for m in moving where m.begun < at { m.end() }
+    for m in moving {
+      m.look()
+      if by(m.url) == m.url ? m.begun < at : m.up || m.moved.map({ $0.at < at }) ?? true { m.end() }
+    }
+    mind()
     // Well after all that was given to them has begun: to begin on one that's closed ends the app.
     Task {
       try? await Task.sleep(for: .seconds(60))
@@ -230,7 +293,9 @@ enum Blobs {
   static func fetch(_ request: URLRequest) async throws -> (Data, URLResponse) {
     while true {
       do {
-        return try await move { try await session.data(for: request, delegate: $0) }
+        let asked = by(request)
+        let it = Moving(asked.url!)
+        return try await move(it) { try await session.data(for: asked, delegate: it) }
       } catch let error as URLError where error.code == .cancelled && !Task.isCancelled {}
     }
   }
@@ -268,7 +333,9 @@ enum Blobs {
           request.httpMethod = "PUT"
           request.timeoutInterval = 600
           let rest = bytes.suffix(from: min(at, bytes.count))
-          (told, response) = try await move { [request] in try await session.upload(for: request, from: rest, delegate: $0) }
+          let asked = by(request)
+          let it = Moving(asked.url!)
+          (told, response) = try await move(it) { try await session.upload(for: asked, from: rest, delegate: it) }
         }
         let said = JSON.parse(told) ?? .null
         switch (response as? HTTPURLResponse)?.statusCode {
@@ -299,20 +366,73 @@ enum Blobs {
     return try await file(from, folder: String(a.blob.prefix(16)), name: a.fileName)
   }
 
-  /// A file brought down: one the link drops part way goes on from there once the core's back.
+  /// A file brought down: one the link drops part way goes on from there once the core's back, by
+  /// whichever way that is. URLSession's own resuming holds to the address it began by.
   private static func download(_ from: URL) async throws -> (URL, URLResponse) {
-    var had: Data?
-    while true {
-      do {
-        if let had { return try await move { try await session.download(resumeFrom: had, delegate: $0) } }
-        return try await move { try await session.download(from: from, delegate: $0) }
-      } catch let error as URLError where !Task.isCancelled {
-        had = error.downloadTaskResumeData ?? had
-        if error.code == .cancelled { continue }
-        if had == nil { throw error }
+    let at = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try Data().write(to: at)
+    let file = try FileHandle(forWritingTo: at)
+    // How what there is of it was served; what it's known by there, its tag or its date, without which
+    // it isn't asked for again; and whether it came packed: it's unpacked here, so how much of it came
+    // doesn't show, and all of it is asked for again.
+    var first: URLResponse?
+    var mark: String?
+    var packed = false
+    do {
+      while true {
+        do {
+          let it = Moving(by(from))
+          var request = URLRequest(url: it.url, cachePolicy: .reloadIgnoringLocalCacheData)
+          if let mark, !packed {
+            request.setValue("bytes=\(try file.offset())-", forHTTPHeaderField: "Range")
+            request.setValue(mark, forHTTPHeaderField: "If-Range")
+          }
+          let served = try await move(it) {
+            let (bytes, response) = try await session.bytes(for: request, delegate: it)
+            let said = response as? HTTPURLResponse
+            // It had all come.
+            if said?.statusCode == 416, let first { return first }
+            if said?.statusCode != 206 {
+              try file.truncate(atOffset: 0)
+              first = response
+              mark = said?.value(forHTTPHeaderField: "ETag") ?? said?.value(forHTTPHeaderField: "Last-Modified")
+              packed = said?.value(forHTTPHeaderField: "Content-Encoding") != nil
+            }
+            try await write(bytes, to: file)
+            return first ?? response
+          }
+          return (at, served)
+        } catch let error as URLError where !Task.isCancelled {
+          if error.code == .cancelled { continue }
+          if mark == nil { throw error }
+        }
+        try await backInReach()
       }
-      try await backInReach()
+    } catch {
+      try? FileManager.default.removeItem(at: at)
+      throw error
     }
+  }
+
+  /// Writes what comes as it does, what there is of it too when no more does.
+  @concurrent nonisolated private static func write(_ bytes: URLSession.AsyncBytes, to file: FileHandle) async throws {
+    var some: [UInt8] = []
+    some.reserveCapacity(1 << 16)
+    var coming = bytes.makeAsyncIterator()
+    do {
+      // A `for await` takes five times as long.
+      while let byte = try await coming.next() {
+        some.append(byte)
+        if some.count == 1 << 16 {
+          try file.write(contentsOf: some)
+          some.removeAll(keepingCapacity: true)
+        }
+      }
+    } catch {
+      try? file.write(contentsOf: some)
+      throw error
+    }
+    try file.write(contentsOf: some)
   }
 
   /// Any picture or file by URL (a reply's image), kept under `name` with the extension its bytes
@@ -323,6 +443,7 @@ enum Blobs {
     let had = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
     if let kept = had.first(where: { $0 == name || ($0 as NSString).deletingPathExtension == stem }) { return dir.appending(path: kept) }
     let (fetched, response) = try await download(from)
+    defer { try? FileManager.default.removeItem(at: fetched) }
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     if status == 404 { throw Failed(reason: "Gone") }
     guard status == 200 || status == 206 else { throw Failed(reason: "Didn't download") }

@@ -96,6 +96,22 @@ test("one whose link hangs is taken over, and takes nothing more from it", async
   hung.end()
 })
 
+test("one taken over from a link that still brings it, then cut, goes on from what both brought", async () => {
+  const slow = await partly("e", 0, 20_000)
+  expect(await asked("e")).toEqual({ status: 409, body: { at: 20_000 } })
+  slow.write(file.subarray(20_000, 25_000))
+  const next = await partly("e", 20_000, 15_000)
+  slow.write(file.subarray(25_000, 30_000))
+  slow.end()
+  await Bun.sleep(50)
+  next.write(file.subarray(35_000, 40_000))
+  await Bun.sleep(50)
+  next.end()
+  await Bun.sleep(50)
+  expect(await asked("e")).toEqual({ status: 409, body: { at: 40_000 } })
+  expect(await rest("e", 40_000)).toEqual({ status: 200, body: whole })
+})
+
 test("one sent from elsewhere than it's got to is told where that is", async () => {
   const socket = await partly("c", 0, 20_000)
   expect(await rest("c", 30_000)).toEqual({ status: 409, body: { at: 20_000 } })

@@ -371,7 +371,7 @@ private struct LivePlayer: UIViewRepresentable {
     func play(_ url: URL) {
       guard url != self.url else { return }
       self.url = url
-      let player = AVPlayer(url: url)
+      let player = AVPlayer(url: Blobs.by(url))
       player.isMuted = true
       self.player = player
       (layer as? AVPlayerLayer)?.player = player

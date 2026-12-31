@@ -6,9 +6,15 @@ import Security
 /// extension: in the access group they share, the first their entitlements name, where an item goes
 /// when none is said.
 nonisolated struct Credential: Codable, Equatable, Sendable {
-  /// The core's HTTP root, `http://host:4871`.
+  /// The core's HTTP root, `http://host:4871`, as it was paired. What's kept here of a core goes by it.
   let core: URL
   let token: String
+  /// Where the core says it's reached itself, when that's elsewhere and it has answered there: paired
+  /// before the core moved, the phone is passed on from `core`.
+  var own: URL? = nil
+
+  /// The ways to the core, the first to be tried first.
+  var ways: [URL] { [own, core].compactMap(\.self) }
 
   private static let service = "Switch"
   private static let account = "core"
@@ -57,8 +63,23 @@ nonisolated struct Credential: Codable, Equatable, Sendable {
     SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account] as CFDictionary)
   }
 
-  /// A request to the core, with this phone's token.
-  /// A request for one of the core's routes; a path may end in its query (`widgets/a/b?input=…`).
+  /// A URL by `way` to the core, if it's one of the core's: what's drawn and kept goes by the address
+  /// it was paired at, whichever way its bytes come.
+  func url(_ url: URL, by way: URL) -> URL {
+    guard ours(url), !Self.at(way, url), let to = URLComponents(url: way, resolvingAgainstBaseURL: false),
+      var c = URLComponents(url: url, resolvingAgainstBaseURL: true)
+    else { return url }
+    (c.scheme, c.encodedHost, c.port) = (to.scheme, to.encodedHost, to.port)
+    return c.url ?? url
+  }
+
+  /// Whether it's the core that serves it.
+  func ours(_ url: URL) -> Bool { ways.contains { Self.at($0, url) } }
+
+  private static func at(_ way: URL, _ url: URL) -> Bool { url.host() == way.host() && url.port == way.port }
+
+  /// A request for one of the core's routes, with this phone's token; a path may end in its query
+  /// (`widgets/a/b?input=…`).
   func request(_ path: String) -> URLRequest {
     let parts = path.split(separator: "?", maxSplits: 1)
     var url = core.appending(path: String(parts.first ?? ""))

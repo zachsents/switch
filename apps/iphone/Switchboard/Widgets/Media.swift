@@ -62,7 +62,7 @@ struct VideoBox: View {
   }
 
   private func play() {
-    let playing = AVPlayer(url: url)
+    let playing = AVPlayer(url: Blobs.by(url))
     playing.isMuted = muted
     player = playing
     playing.play()
@@ -134,7 +134,7 @@ struct AudioLine: View {
 
   func toggle(_ url: URL?) {
     if player == nil, let url {
-      let player = AVPlayer(url: url)
+      let player = AVPlayer(url: Blobs.by(url))
       watch = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
         MainActor.assumeIsolated {
           guard let self, let player = self.player else { return }

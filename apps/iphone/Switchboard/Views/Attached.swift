@@ -512,7 +512,7 @@ struct VideoTile: View {
     .framed(!bare)
     .task(id: attachment) {
       guard Drawn.frame(Drawn.key(attachment)) == nil, let url = Blobs.source(attachment) else { return }
-      let asset = AVURLAsset(url: url)
+      let asset = AVURLAsset(url: Blobs.by(url))
       if let track = try? await asset.loadTracks(withMediaType: .video).first,
         let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform)
       {
@@ -538,7 +538,7 @@ struct VideoTile: View {
   private func play() {
     guard let url = Blobs.source(attachment) else { return }
     try? AVAudioSession.sharedInstance().setCategory(.playback)
-    let made = AVPlayer(url: url)
+    let made = AVPlayer(url: Blobs.by(url))
     player = made
     made.play()
   }
@@ -573,7 +573,7 @@ struct BlobAudio: View {
     .framed()
     .task(id: attachment) {
       guard let url = Blobs.source(attachment) else { return }
-      let asset = AVURLAsset(url: url)
+      let asset = AVURLAsset(url: Blobs.by(url))
       if let d = try? await asset.load(.duration) { model.know(d.seconds) }
     }
     .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in

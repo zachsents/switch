@@ -11,7 +11,9 @@ import UIKit
 /// not only held), when all that's in view of it was the core's latest (`currentMs`; none when the user
 /// left before), and what it took, as sockets dialed, when one opened and first said something, bytes,
 /// and the kind of network. A launch says when what the last run held was in (`keptMs`), if it held
-/// anything. Timings, counts and kinds: no words, and no name of a space, a person, a network or a place.
+/// anything. With two ways to the core (`Credential.ways`), whether it opened by the core's `own`, and
+/// how often the one in use changed (`moved`). Timings, counts and kinds: no words, and no name of a
+/// space, a person, a network or a place.
 @MainActor
 final class Net {
   static let shared = Net()
@@ -44,6 +46,7 @@ final class Net {
   /// Pages opened with all they show here and current: only counted.
   private var quick = 0
   private var pictures = (n: 0, ms: 0.0, longest: 0.0, bytes: 0)
+  private var moved = 0
   private var path: NWPath?
   /// The app has been in front since it was launched.
   private var fronted = false
@@ -112,7 +115,14 @@ final class Net {
 
   func dialed() { each { $0.dials += 1 } }
 
-  func connected() { each { if $0.connected == nil { $0.connected = $0.now } } }
+  func connected(own: Bool?, moved: Bool) {
+    if moved { self.moved += 1 }
+    each {
+      guard $0.connected == nil else { return }
+      $0.connected = $0.now
+      if let own { $0.info["own"] = .bool(own) }
+    }
+  }
 
   func lost() { each { $0.lost += 1 } }
 
@@ -212,8 +222,10 @@ final class Net {
         "bytes": .number(Double(pictures.bytes)),
       ]
     }
+    if moved > 0 { data["moved"] = .number(Double(moved)) }
     batch = []
     quick = 0
+    moved = 0
     pictures = (0, 0, 0, 0)
     Task {
       // Asked of a system service, so off the main thread.
