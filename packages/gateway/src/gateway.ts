@@ -92,6 +92,7 @@ import {
 import type { Part } from "./failing.ts"
 import {
   commonLines,
+  definition,
   gistLine,
   mostCalledRead,
   near,
@@ -1877,7 +1878,10 @@ const agentServer = (
       const found = search(all, query)
       const own = new Set((query.match(/\w+/gu) ?? []).flatMap((w) => ownTool(w) ?? []))
       return {
-        content: [...own, JSON.stringify(found)].map((text) => ({ type: "text" as const, text })),
+        content: [...own, `[${found.map(definition).join(",")}]`].map((text) => ({
+          type: "text" as const,
+          text,
+        })),
       }
     }
     if (searching && name === callTool.name) {

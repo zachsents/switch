@@ -3,7 +3,15 @@
 import { expect, test } from "bun:test"
 import type { Tool } from "@modelcontextprotocol/server"
 
-import { commonLines, gistLine, near, noTool, oftenLines, signature } from "./listing.ts"
+import {
+  commonLines,
+  definition,
+  gistLine,
+  near,
+  noTool,
+  oftenLines,
+  signature,
+} from "./listing.ts"
 
 const tool = (
   name: string,
@@ -81,4 +89,10 @@ test("the tools called most are listed a line each, but the common ones and thos
   ])
   const said = { ...tool("shop_find"), description: "Finds an order.\nBy its number, or words." }
   expect(gistLine(said)).toBe("- shop_find(): Finds an order.")
+})
+
+test("a tool is told without what only a client reads", () => {
+  const t = tool("shop_find", { words: { type: "object", additionalProperties: true } }, ["words"])
+  const told = definition({ ...t, annotations: { readOnlyHint: true }, _meta: { ui: {} } })
+  expect(told).toBe(JSON.stringify(tool("shop_find", { words: { type: "object" } }, ["words"])))
 })

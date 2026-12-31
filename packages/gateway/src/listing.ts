@@ -118,11 +118,11 @@ const WEEK = 7 * 24 * 3600 * 1000
 /** When the week `now` is in began. */
 export const weekOf = (now: number) => Math.floor(now / WEEK) * WEEK
 /** How many of the most called tools are listed besides the common ones: past these, few searches go. */
-const OFTEN_MAX = 16
+const OFTEN_MAX = 12
 /** A tool whose definition is longer (characters) has rules a line would leave out: it's searched for. */
 const BRIEF_MAX = 4000
 /** How much of a tool's first sentence its line says. */
-const GIST_MAX = 160
+const GIST_MAX = 80
 
 /**
  * The apps' tools the most threads called through call_tool in the week before this one began, most
@@ -145,9 +145,20 @@ export const mostCalledRead = defineRead(
   },
 )
 
+const NOISE = new Set(["$schema", "_meta", "annotations"])
+
+/**
+ * A tool as it's told in answer to a search: its definition without what only a client reads (7% of
+ * it; a search's answer is read again with every step after it).
+ */
+export const definition = (t: Tool) =>
+  JSON.stringify(t, (key, value: unknown) =>
+    NOISE.has(key) || (key === "additionalProperties" && value === true) ? undefined : value,
+  )
+
 /** A tool in a line: its call and its description's first sentence. */
 export const gistLine = (t: Tool) => {
-  const [first = ""] = (t.description ?? "").trim().split(/(?<=[.:])\s|\n\n/u)
+  const [first = ""] = (t.description ?? "").trim().split(/(?<=\.)\s|\n\n/u)
   const said = first.replaceAll(/\s+/gu, " ")
   const gist = said.length > GIST_MAX ? `${said.slice(0, GIST_MAX)}…` : said
   return `- ${signature(t)}${gist === "" ? "" : `: ${gist}`}`
@@ -155,14 +166,15 @@ export const gistLine = (t: Tool) => {
 
 /**
  * A line each for the tools of `names` (`mostCalledRead`), but the common ones and those a line
- * can't stand for. Dec 30: 466 searches in 205 sessions, 3,400 tokens each and read again some 80
- * times; the 16 are about 900 tokens and spare a fifth of them.
+ * can't stand for. Dec 30, of 468 searches in 206 sessions: 12 lines of 80 characters are some 620
+ * tokens, 1.2M a day as input tokens, and spare 88 searches, 1.5M; 16, or 160 characters, cost
+ * about what they spare or more.
  */
 export const oftenLines = (names: readonly string[], find: (name: string) => Tool | undefined) =>
   names
     .filter((n) => !(n in COMMON))
     .flatMap((n) => find(n) ?? [])
-    .filter((t) => JSON.stringify(t).length <= BRIEF_MAX)
+    .filter((t) => definition(t).length <= BRIEF_MAX)
     .slice(0, OFTEN_MAX)
     .map(gistLine)
 
@@ -200,5 +212,5 @@ export const noTool = (tools: readonly Tool[], asked: string) => {
   const meant = near(tools, asked)
   return meant === null
     ? `No tool ${asked}`
-    : `No tool ${asked}; it's ${meant.name}: ${JSON.stringify(meant)}`
+    : `No tool ${asked}; it's ${meant.name}: ${definition(meant)}`
 }
