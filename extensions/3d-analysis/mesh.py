@@ -2016,6 +2016,8 @@ PART = {"type": "object", "required": ["file"], "properties": {
     "notes": {"type": "array", "items": {"type": "string"}, "description": "Notes, bottom left, each wrapped."},
     "size": {"type": "string", "enum": ["A4", "A3", "A2", "letter", "tabloid"], "description": "The sheet, landscape (default A3)."},
     "portrait": {"type": "boolean"},
+    "units": {"type": "string", "enum": ["mm", "in"], "description": "What dimensions show (default mm). in: inches to "
+              "3 decimals with [mm] beside them, and the title block says so. Coordinates, expect and tol stay in mm."},
     "scale": {"type": "number", "description": "The sheet's scale, like 4 for 4:1 (default: the largest standard one "
               "at which every view fits)."},
     "date": {"type": "string", "description": "The title block's date (default today)."},
@@ -2024,8 +2026,8 @@ PART = {"type": "object", "required": ["file"], "properties": {
     "show": {"type": "boolean", "description": "Show the sheet (default true)."}}})
 @calling
 def drawing(ctx, parts, views, title=None, lines=None, header=None, notes=None, size="A3", portrait=False, scale=None,
-            date=None, name=None, save_to=None, show=True):
-    """A dimensioned drawing sheet from models, in one step, instead of a hand-written trimesh and matplotlib script: plan, section and detail views (a plane cut through every part, each cut face in its part's colour, or an outside view's silhouette and edges), with dimensions measured off the geometry itself (calipers across a wall, slot or pocket; between points; a hole's diameter; at another cut for a hidden feature), labels with leaders, reference lines and hidden outlines; laid out on a titled sheet (A3 by default) at the largest standard scale that fits, dimensions stacked in tiers outside each view, every label placed where it hits nothing, and the finished sheet checked with the renderer's own extents for words on words, lines or cut faces. Answers the PDF and a PNG (files; save_to puts them in a folder), what each dimension measured, what still overlaps (if anything) and what didn't measure (a probe that missed, an expect that's off)."""
+            date=None, name=None, save_to=None, show=True, units="mm"):
+    """A dimensioned drawing sheet from models, in one step, instead of a hand-written trimesh and matplotlib script: plan, section and detail views (a plane cut through every part, each cut face in its part's colour, or an outside view's silhouette and edges), with dimensions measured off the geometry itself (calipers across a wall, slot or pocket; between points; a hole's diameter; at another cut for a hidden feature), labels with leaders, reference lines and hidden outlines; laid out on a titled sheet (A3 by default) at the largest standard scale that fits, dimensions stacked in tiers outside each view, every label placed where it hits nothing, and the finished sheet checked with the renderer's own extents for words on words, lines or cut faces. Answers the PDF and a PNG (files; save_to puts them in a folder), what each dimension measured, what still overlaps (if anything) and what didn't measure (a probe that missed, an expect that's off). Dimensions show mm, or with units "in" inches to 3 decimals with [mm] beside them (expect, tol and coordinates stay mm)."""
     if isinstance(parts, str):
         parts = json.loads(parts) if parts.strip().startswith("[") else [parts]
     if isinstance(views, str):
@@ -2047,7 +2049,7 @@ def drawing(ctx, parts, views, title=None, lines=None, header=None, notes=None, 
         ctx.progress(f"Cutting and laying out {len(views)} view{'s' if len(views) != 1 else ''}")
         res = run_worker({"op": "drawing", "parts": got, "views": views, "title": title, "lines": lines, "header": header,
                           "notes": notes, "size": size, "portrait": portrait, "scale": scale, "date": date,
-                          "pdf": pdf, "png": png}, ctx)
+                          "units": units, "pdf": pdf, "png": png}, ctx)
         res.pop("ok", None)
         files = [{"name": stem + ".pdf", "path": pdf, "type": "application/pdf"},
                  {"name": stem + ".png", "path": png, "type": "image/png"}]

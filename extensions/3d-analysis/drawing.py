@@ -7,7 +7,8 @@ A job names its parts (loaded models, each placed as asked), its views and the s
   own colour, or looks at them from a side ("top", "front", a direction) and draws their silhouette with the edges that
   show; hidden outlines (other cuts, dashed), reference lines, labels with leaders and dimensions go on top.
 - a dimension is measured off the geometry, never typed in: between two points, across the material or gap a probe
-  line's middle is in (calipers), or a hole's diameter. Its words are a template around the measured value.
+  line's middle is in (calipers), or a hole's diameter. Its words are a template around the measured value, shown in
+  mm, or (units "in") in inches with the mm beside them. Everything given to the job stays in mm.
 - the layout is automatic: dimensions stack in tiers outside the view (shortest nearest the part), labels and callouts
   are placed where they hit nothing, the views are packed on the sheet at the largest standard scale that fits, and at
   the end every text is checked against every other text, line and cut face with the renderer's own extents, so the
@@ -261,6 +262,15 @@ def fmt(v, dec):
     return f"{v:.{dec}f}"
 
 
+def measured(mm, dec, units):
+    """Measured lengths (mm) as the sheet shows them, several joined with ×: in mm, or in inches to 3 decimals with
+    the mm in brackets beside them."""
+    shown = " × ".join(fmt(v, dec) for v in mm)
+    if units == "in":
+        return " × ".join(fmt(v / 25.4, 3) for v in mm) + f" [{shown}]"
+    return shown
+
+
 def words(template, value, prefix=""):
     """A dimension's words: "{}" stands for the measured value; words without it follow the value."""
     shown = f"{prefix}{value}"
@@ -459,8 +469,9 @@ def pick_parts(parts, names, what):
 class View:
     """One view: its geometry in its own coordinates (measured once), then laid out on paper at a scale."""
 
-    def __init__(self, spec, parts, letter):
+    def __init__(self, spec, parts, letter, units="mm"):
         self.spec = spec
+        self.units = units
         self.letter = spec.get("label") or letter
         self.F = view_frame(spec)
         self.which = pick_parts(parts, spec.get("parts"), f"view {self.letter}")
@@ -544,10 +555,10 @@ class View:
             h = geom.ring_shape(ring)
             if h["shape"] == "round":
                 value = 2 * math.sqrt(h["area"] / math.pi)
-                shown = words(d.get("text"), fmt(value, dec), "Ø")
+                shown = words(d.get("text"), measured([value], dec, self.units), "Ø")
             else:
                 value = h["w"]
-                shown = words(d.get("text"), f"{fmt(h['w'], dec)} × {fmt(h['l'], dec)}") + ("" if d.get("text") else " slot")
+                shown = words(d.get("text"), measured([h["w"], h["l"]], dec, self.units)) + ("" if d.get("text") else " slot")
             c = np.array([ring.centroid.x, ring.centroid.y])
             coords = np.asarray(ring.coords)
             anchor = coords[np.argmax(coords @ np.array([1, 1]))]
@@ -575,7 +586,7 @@ class View:
         if value < 1e-6:
             raise ValueError(f"it measures nothing (its ends are the same "
                              f"{'horizontally' if along == 'h' else 'vertically' if along == 'v' else 'point'})")
-        shown = words(d.get("text"), fmt(value, dec))
+        shown = words(d.get("text"), measured([value], dec, self.units))
         self.dims.append({"p0": p0, "p1": p1, "along": along, "value": value, "text": shown, "kind": kind,
                           "spec": d, "name": name})
         self.check_expect(d, value, shown)
@@ -599,8 +610,9 @@ class View:
         if d.get("expect") is None:
             return
         tol = float(d.get("tol", 0.05))
+        mm = " mm" if self.units == "in" else ""  # the words are in inches there
         if abs(value - float(d["expect"])) > tol:
-            self.warnings.append(f"view {self.letter}: {shown!r} measures {value:.3f}, not the {float(d['expect']):g} "
+            self.warnings.append(f"view {self.letter}: {shown!r} measures {value:.3f}{mm}, not the {float(d['expect']):g} "
                                  f"expected (±{tol:g})")
 
     def on_outline(self, p0, p1, d, name):
@@ -948,7 +960,7 @@ class View:
                 t.update(old)
                 continue
             for ln in runs:
-                P.lines.remove(ln)
+                P.lines[:] = [x for x in P.lines if x is not ln]  # by identity: == on dicts of arrays raises
             b = t["box"]
             level = float(pts[0, 1 - a])
             if a == 0:
@@ -1102,7 +1114,8 @@ def frame_parts(job, W, H, sheet_scale):
     title = job.get("title") or "Drawing"
     lines = [str(x) for x in (job.get("lines") or [])]
     date = job.get("date") or datetime.date.today().strftime("%b %-d, %Y")
-    lines.append(f"Units mm · scale {scale_words(sheet_scale)} unless noted · {date}")
+    units = "Inches, [mm] in brackets" if job.get("units") == "in" else "Units mm"
+    lines.append(f"{units} · scale {scale_words(sheet_scale)} unless noted · {date}")
     block = [(wrap(title, tb_w - 8, 11, True), 11, True)] + [(wrap(x, tb_w - 8, 7.5), 7.5, False) for x in lines]
     rows = []
     for s, fs, bold in block:
@@ -1207,6 +1220,9 @@ def place_parts(job):
 
 
 def op_drawing(job):
+    units = job.get("units") or "mm"
+    if units not in ("mm", "in"):
+        raise ValueError(f'units is "mm" or "in", not {units!r}')
     parts = place_parts(job)
     specs = job.get("views") or []
     if not specs:
@@ -1219,7 +1235,7 @@ def op_drawing(job):
     W, H = SHEETS[size]
     if job.get("portrait"):
         W, H = H, W
-    views = [View(sp, parts, LETTERS[i]) for i, sp in enumerate(specs)]
+    views = [View(sp, parts, LETTERS[i], units) for i, sp in enumerate(specs)]
     asked = job.get("scale")
     candidates = [float(asked)] if asked else SCALES
     chosen = None
