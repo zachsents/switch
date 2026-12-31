@@ -32,6 +32,7 @@ const parse = (file: string): Skill => {
 }
 
 const SKILLS = [extensions, change].map(parse)
+const NAMES = SKILLS.map((s) => s.name)
 
 /** For the system prompt: each skill by its description. */
 export const skillsLine = `Skills: read one with skills_read before work it covers.\n${SKILLS.map((s) => `- ${s.name}: ${s.description}`).join("\n")}`
@@ -44,14 +45,12 @@ export const skillsApp = defineApp({
     tool(
       "read",
       {
-        description: `A skill's instructions: ${SKILLS.map((s) => s.name).join(", ")}.`,
+        description: `A skill's instructions: ${NAMES.join(", ")}.`,
         readOnly: true,
-        input: Schema.Struct({ name: Schema.String }),
+        input: Schema.Struct({ name: Schema.Literals(NAMES) }),
       },
-      (input) => {
-        const skill = SKILLS.find((s) => s.name === input.name)
-        return skill ? Effect.succeed(skill.body) : Effect.fail(new Error(`No skill ${input.name}`))
-      },
+      // The schema has already refused any other name, naming these.
+      (input) => Effect.fromNullishOr(SKILLS.find((s) => s.name === input.name)?.body),
     ),
   ],
 })
