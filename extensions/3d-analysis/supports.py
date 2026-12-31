@@ -144,13 +144,18 @@ def parse(text, arc_step=0.2):
     """Every extruding move as a segment with its own bead: arrays x0, y0, x1, y1, z (its top), h (its height), w,
     kind (0 model, 1 support, 2 left out: brim, skirt, purge, prime tower) and feature (its index in names), and config
     (the G-code's own `; key = value` lines). text is the G-code, or its lines one at a time (GcodeLines): the beads go
-    into one flat array of doubles as they're read, 64 bytes each, never a Python tuple apiece."""
+    into one flat array of doubles as they're read, 64 bytes each, never a Python tuple apiece.
+
+    A sloped (scarf) seam ramps each wall's start up through its layer: those beads count at the layer's own top
+    (`; Z_HEIGHT:`), where the wall's end laps over them. Read at their own heights, one wall made some twenty levels
+    of every layer. A spiral vase's walls climb by design, and support keeps its own heights."""
     lines = text.splitlines() if isinstance(text, str) else text
     config = {}
     x = y = z = 0.0
     absolute_e = False
     last_e = 0.0
     feature = ""
+    top = None  # the layer's own top, as the G-code says it
     h_feat = None  # the bead height the G-code last said: Bambu and Orca write it only when it changes, so it carries on
     ex_z = prev_ex_z = None  # the heights of the last two layers anything was extruded at, for a G-code that says none
     width = geom.NOZZLE * 1.05
@@ -176,6 +181,11 @@ def parse(text, arc_step=0.2):
                     h_feat = float(s.split(":", 1)[1])
                 except ValueError:
                     pass
+            elif low.startswith("z_height:"):
+                try:
+                    top = None if config.get("spiral_mode") == "1" else float(s.split(":", 1)[1])
+                except ValueError:
+                    top = None
             elif low.startswith(("line_width:", "width:")):
                 try:
                     width = float(s.split(":", 1)[1])
@@ -217,15 +227,18 @@ def parse(text, arc_step=0.2):
                 fid = codes[feature] = len(names)
                 names.append(feature)
                 kinds[fid] = 1 if SUPPORT.search(feature) else 2 if LEFT_OUT.search(feature) else 0
-            if ex_z is None or z > ex_z + 1e-6:
-                prev_ex_z, ex_z = ex_z, z
+            bz = z
+            if top is not None and h_feat is not None and kinds[fid] == 0 and top - h_feat - 1e-6 <= z < top:
+                bz = top
+            if ex_z is None or bz > ex_z + 1e-6:
+                prev_ex_z, ex_z = ex_z, bz
             h = h_feat if h_feat is not None else (ex_z - prev_ex_z if prev_ex_z is not None else ex_z)
             if cmd in ("G2", "G3"):
                 pts = geom.arc_points(x, y, nx, ny, args, cmd == "G2", arc_step)
                 for (ax, ay), (bx, by) in zip(pts[:-1], pts[1:]):
-                    rows.extend((ax, ay, bx, by, z, h, width, fid))
+                    rows.extend((ax, ay, bx, by, bz, h, width, fid))
             else:
-                rows.extend((x, y, nx, ny, z, h, width, fid))
+                rows.extend((x, y, nx, ny, bz, h, width, fid))
         x, y = nx, ny
     if not rows:
         raise ValueError("nothing is extruded in it")
@@ -649,8 +662,9 @@ def layer_heights(S, model_i, sup_i):
     if len(model_i):
         lv = np.unique(z[model_i])
         hh = []
-        for v in lv:  # each level's commonest model bead height
-            sel = model_i[z[model_i] == v]
+        by_level = split_by(z[model_i], model_i, lv)
+        for k in range(len(lv)):  # each level's commonest model bead height
+            sel = by_level[k]
             vals, counts = np.unique(np.round(h[sel], 3), return_counts=True)
             hh.append(float(vals[np.argmax(counts)]))
         runs = []

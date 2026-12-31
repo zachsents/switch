@@ -22,6 +22,7 @@ a week, and their paths are in each answer.
 
 import contextlib
 import functools
+import hashlib
 import itertools
 import json
 import os
@@ -318,6 +319,55 @@ def keep(path, tmp, name=None):
     os.makedirs(folder, exist_ok=True)
     dest = os.path.join(folder, name or os.path.basename(path))
     return clone(path, dest)
+
+
+MODELS = os.path.join(HOME, "support-models")
+"""Each plate's supports as built, by what went into them (model_key), kept KEEP_DAYS: a plate asked about again (the
+look at a slice, then its publish and its print) is answered from here, not built again."""
+MODEL_CODE = ("supports.py", "support_3d.py", "geom.py", "mesh_worker.py", "pyenv.py")
+
+
+def model_key(path, *asked):
+    """What a plate's supports are built from: the file's own bytes, what was asked, and the code that builds them."""
+    h = hashlib.sha256(json.dumps(asked).encode())
+    for p in [path] + [os.path.join(HERE, n) for n in MODEL_CODE]:
+        one = hashlib.sha256()
+        with open(p, "rb") as f:
+            while block := f.read(1 << 20):
+                one.update(block)
+        h.update(one.digest())
+    return h.hexdigest()[:32]
+
+
+def model_kept(key, tmp):
+    """The answer kept under key, its files brought into tmp, or None (none kept, or one of its files is gone)."""
+    folder = os.path.join(MODELS, key)
+    try:
+        with open(os.path.join(folder, "result.json")) as f:
+            got = json.load(f)
+        for k, name in got["files"].items():
+            got["res"][k] = clone(os.path.join(folder, name), os.path.join(tmp, name))
+        return got["res"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def model_keep(key, res, files):
+    """Keeps an answer and its files under key, whole or not at all."""
+    folder = os.path.join(MODELS, key)
+    part = f"{folder}.{uuid.uuid4().hex[:6]}"
+    try:
+        os.makedirs(part, mode=0o700)
+        names = {k: os.path.basename(res[k]) for k in files if res.get(k)}
+        for k, name in names.items():
+            clone(res[k], os.path.join(part, name))
+        with open(os.path.join(part, "result.json"), "w") as f:
+            json.dump({"res": {k: v for k, v in res.items() if k not in files}, "files": names}, f)
+        shutil.rmtree(folder, ignore_errors=True)
+        os.rename(part, folder)
+    except OSError as e:
+        log(f"a plate's supports weren't kept: {e}")
+        shutil.rmtree(part, ignore_errors=True)
 
 
 def save(pairs, save_to):
@@ -944,9 +994,13 @@ def support_model(file, ctx, plate=None, hidden=None, show=True):
         got = sliced_plates([file], None, None, tmp, ctx)[0]
         stem = re.sub(r"(\.gcode)?(\.3mf)?$", "", got["name"]) + "-supports"
         out = os.path.join(tmp, stem)
-        ctx.progress("Building the supports from the G-code")
-        res = run_worker({"op": "support_model", "file": got["path"], "plate": plate, "out": out, "sheet": out + ".png",
-                          "title": got["name"], "hidden": hidden}, ctx)
+        key = model_key(got["path"], got["name"], plate, sorted(str(h).strip().upper() for h in hidden or ()))
+        res = model_kept(key, tmp)
+        fresh = res is None
+        if fresh:
+            ctx.progress("Building the supports from the G-code")
+            res = run_worker({"op": "support_model", "file": got["path"], "plate": plate, "out": out,
+                              "sheet": out + ".png", "title": got["name"], "hidden": hidden}, ctx)
         res.pop("ok", None)
         usdz = res.pop("usdz", None)
         usda = res.pop("usda", None)
@@ -954,6 +1008,8 @@ def support_model(file, ctx, plate=None, hidden=None, show=True):
             subprocess.run(["/usr/bin/usdzip", os.path.basename(stem) + ".usdz", os.path.basename(usda)], check=True,
                            capture_output=True, cwd=os.path.dirname(usda))
             usdz = os.path.join(os.path.dirname(usda), stem + ".usdz")
+        if fresh:
+            model_keep(key, {**res, "usdz": usdz}, ("usdz", "glb", "3mf", "sheet"))
         if usdz:
             res["usdz"] = {"file": keep(usdz, tmp), "name": stem + ".usdz"}
         res["glb"] = {"file": keep(res.pop("glb"), tmp), "name": stem + ".glb"}
@@ -2115,7 +2171,7 @@ def heartbeat():
 
 def sweep():
     """Leaves nothing behind from calls a restart cut off, and what calls made once it's KEEP_DAYS old."""
-    for root, age in ((TMP, 6 * 3600), (OUT, KEEP_DAYS * 86400)):
+    for root, age in ((TMP, 6 * 3600), (OUT, KEEP_DAYS * 86400), (MODELS, KEEP_DAYS * 86400)):
         for d in os.listdir(root) if os.path.isdir(root) else []:
             p = os.path.join(root, d)
             with contextlib.suppress(OSError):
