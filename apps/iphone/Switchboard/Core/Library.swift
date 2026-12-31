@@ -12,16 +12,15 @@ nonisolated struct Shot: Identifiable, Hashable, Sendable {
 /// The latest photos and videos, as far as the user lets the app see them, followed as they change.
 @MainActor @Observable
 final class Library {
-  enum Access { case unknown, full, limited, none }
-  private(set) var access: Access
+  nonisolated enum Access { case unknown, full, limited, none }
+  /// Unknown until it's been read: the library answers from another process, so never on the main thread.
+  private(set) var access: Access = .unknown
   private(set) var shots: [Shot] = []
   @ObservationIgnored private var watching: Watcher?
   /// The latest read asked for: one that ends after a newer began is dropped.
   @ObservationIgnored private var reads = 0
 
-  init() { access = Self.access(PHPhotoLibrary.authorizationStatus(for: .readWrite)) }
-
-  private static func access(_ status: PHAuthorizationStatus) -> Access {
+  nonisolated private static func access(_ status: PHAuthorizationStatus) -> Access {
     switch status {
     case .authorized: .full
     case .limited: .limited
@@ -32,31 +31,48 @@ final class Library {
 
   /// Asks the first time, then reads the latest.
   func start() async {
-    if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined {
-      access = Self.access(await PHPhotoLibrary.requestAuthorization(for: .readWrite))
-    }
+    var now = await Self.current()
+    if now == .unknown { now = Self.access(await PHPhotoLibrary.requestAuthorization(for: .readWrite)) }
+    access = now
     guard access == .full || access == .limited else { return }
     // The sheet closed while it asked: nothing's left to stop following.
     guard !Task.isCancelled else { return }
     if watching == nil {
       let watcher = Watcher { [weak self] in Task { @MainActor in await self?.fetch() } }
-      PHPhotoLibrary.shared().register(watcher)
       watching = watcher
+      await Self.follow(watcher)
+      // Stopped while it signed up: that sign-off may have come first, so again.
+      guard watching === watcher else { return await Self.unfollow(watcher) }
     }
     await fetch()
   }
 
   func stop() {
-    if let watching { PHPhotoLibrary.shared().unregisterChangeObserver(watching) }
+    guard let watcher = watching else { return }
     watching = nil
+    Task { await Self.unfollow(watcher) }
   }
 
   private func fetch() async {
-    access = Self.access(PHPhotoLibrary.authorizationStatus(for: .readWrite))
     reads += 1
     let read = reads
+    let now = await Self.current()
     let shots = await Self.latest()
-    if read == reads, shots != self.shots { self.shots = shots }
+    guard read == reads else { return }
+    if now != access { access = now }
+    if shots != self.shots { self.shots = shots }
+  }
+
+  @concurrent nonisolated private static func current() async -> Access {
+    access(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+  }
+
+  @concurrent nonisolated private static func follow(_ watcher: Watcher) async {
+    PHPhotoLibrary.shared().register(watcher)
+  }
+
+  @concurrent nonisolated private static func unfollow(_ watcher: Watcher) async {
+    PHPhotoLibrary.shared().unregisterChangeObserver(watcher)
   }
 
   /// The latest photos and videos, read off the main thread: the library answers from another
