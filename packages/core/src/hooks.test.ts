@@ -6,9 +6,9 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
-import { agentConfig, ThreadOpened, TurnStarted } from "@switch/agent"
-import { Brain, EventId, SpaceId, spacesConfig, ThreadId, TurnId } from "@switch/brain"
-import { Gateway } from "@switch/gateway"
+import { agentConfig, ThreadOpened, TurnStarted, TurnTool } from "@switch/agent"
+import { Blobs, Brain, EventId, SpaceId, spacesConfig, ThreadId, TurnId } from "@switch/brain"
+import { brainApp, Gateway, inProcess, Pages, Preview } from "@switch/gateway"
 import { Models } from "@switch/models"
 import { Effect, Layer, ManagedRuntime } from "effect"
 
@@ -62,6 +62,18 @@ const seed = [
     payload: { thread: THREAD, turn: TURN, host: "h", session: "s1", text: "", delta: "" },
   },
   {
+    id: EventId.make("called"),
+    type: TurnTool.type,
+    source: "agent",
+    payload: {
+      thread: THREAD,
+      turn: TURN,
+      id: "c1",
+      name: "mcp__apps__call_tool",
+      input: { name: "brain_query", arguments: {} },
+    },
+  },
+  {
     id: EventId.make("memory"),
     type: MemoryWritten.type,
     source: "autonomy",
@@ -111,7 +123,17 @@ test("a memory holds a call once, is shown once to each agent, and never waits o
     commands: agentConfig.commands,
   })
   const runtime = ManagedRuntime.make(
-    Gateway.layer({ plugs: [] }).pipe(Layer.provideMerge(Layer.mergeAll(brain, models))),
+    Gateway.layer({ plugs: [] }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          brain,
+          models,
+          Blobs.layer({ dir: path.join(dir, "blobs") }),
+          Pages.layer({ dir, base: "http://pages" }),
+          Layer.mock(Preview, {}),
+        ),
+      ),
+    ),
   )
   try {
     await runtime.runPromise(
@@ -119,6 +141,11 @@ test("a memory holds a call once, is shown once to each agent, and never waits o
         Effect.gen(function* checking() {
           const live = yield* Brain
           yield* Effect.orDie(live.ingest(seed))
+          const gateway = yield* Gateway
+          yield* Effect.forkScoped(gateway.keep(yield* inProcess(brainApp(live.sources))))
+          yield* Effect.promise(async () => {
+            await gateway.reach("brain")
+          })
           const serve = yield* hooks(() => SpaceId.make("test"))
           const post = (to: string, body: object) =>
             Effect.promise(async () => {
@@ -163,12 +190,16 @@ test("a memory holds a call once, is shown once to each agent, and never waits o
 
           // Compacted, the turn has lost it.
           yield* post("stop", { hook_event_name: "PreCompact" })
-          expect(yield* call()).toContain("No scratch in tmp")
+          const back = yield* call()
+          expect(back).toContain("No scratch in tmp")
+          // And what it read of the tools it uses: said again, once.
+          expect(back).toContain("- brain_query(")
+          expect(yield* call()).toBe("{}")
 
           yield* post("stop", { hook_event_name: "PreCompact" })
           slow = true
           const start = performance.now()
-          expect(yield* call()).toBe("{}")
+          expect(yield* call()).not.toContain("No scratch in tmp")
           expect(performance.now() - start).toBeLessThan(3000)
           // Not shown, so still to come.
           slow = false
