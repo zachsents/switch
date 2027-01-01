@@ -73,33 +73,40 @@ struct Figure: View {
 }
 
 /// A key raised on its ledge, lit from above (`KeyFace`), going down when pressed; `go` is the green
-/// one that sends, whose cap goes down into its well.
+/// one that sends, whose cap goes down into its well. Words too long for one line wrap, and it grows
+/// with them. `wide` is a line's: as wide as it's given, as tall as a finger needs, its words at its start.
 struct KeyStyle: ButtonStyle {
   var go = false
+  var wide = false
 
   func makeBody(configuration: Configuration) -> some View {
-    KeyBody(go: go, down: configuration.isPressed) { configuration.label }
+    KeyBody(go: go, down: configuration.isPressed, wide: wide) {
+      configuration.label.multilineTextAlignment(.leading).padding(.vertical, wide ? 10 : 4)
+    }
   }
 }
 
-/// A key, drawn: `latched` stays down.
+/// A key, drawn: `latched` stays down. `height` is exactly its own (a widget's); without one it's a
+/// key's at least, and its label's.
 struct KeyBody<Label: View>: View {
   var go = false
   let down: Bool
   var latched = false
-  var height = SIS.key
+  var height: CGFloat?
+  var wide = false
   @ViewBuilder let label: Label
   @Environment(\.isEnabled) private var enabled
 
   var body: some View {
     let pressed = latched || (down && enabled)
     label
-      .font(SIS.text(13, weight: go ? .semibold : .medium))
+      .font(SIS.text(wide ? 15 : 13, weight: go ? .semibold : .medium))
       .foregroundStyle(go ? Color.white : SIS.ink)
       .shadow(color: go ? SIS.Key.goShade : .clear, radius: 0.5, y: -0.5)
       .offset(y: go && enabled ? (pressed ? 1.5 : -1.5) : (pressed ? SIS.sink : 0))
       .padding(.horizontal, go ? 14 : 12)
-      .frame(height: height)
+      .frame(minHeight: height ?? (wide ? SIS.row : SIS.key), maxHeight: height)
+      .frame(maxWidth: wide ? .infinity : nil, alignment: .leading)
       .background {
         // A go key that's off is a flat green plate, dimmed: nothing to press.
         if go && !enabled {

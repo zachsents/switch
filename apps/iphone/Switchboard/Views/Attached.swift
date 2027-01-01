@@ -111,10 +111,11 @@ extension View {
   }
 }
 
-/// A size fitted into a square of `mediaSide`.
-func fitted(_ size: CGSize) -> CGSize {
+/// A size fitted into `room`: a square of `mediaSide`, unless it's said.
+func fitted(_ size: CGSize, _ room: CGSize = CGSize(width: mediaSide, height: mediaSide)) -> CGSize {
   let (w, h) = (max(size.width, 1), max(size.height, 1))
-  return w >= h ? CGSize(width: mediaSide, height: mediaSide * h / w) : CGSize(width: mediaSide * w / h, height: mediaSide)
+  let k = min(room.width / w, room.height / h)
+  return CGSize(width: w * k, height: h * k)
 }
 
 /// Pictures drawn once per blob and screen scale, and videos' first frames and shapes, so one drawn
@@ -174,6 +175,8 @@ struct RemoteImage: View {
   var bare = false
   /// Fitted whole in what it's given (a slider's frame).
   var fits = false
+  /// Fitted whole in this, not in `mediaSide`'s square.
+  var within = CGSize(width: mediaSide, height: mediaSide)
   /// Told its size once it's in.
   var shaped: ((CGSize) -> Void)? = nil
   /// Decoded at most this wide or tall, in points.
@@ -195,7 +198,7 @@ struct RemoteImage: View {
         let wide = min(height * image.size.width / max(image.size.height, 1), mediaSide * 1.6)
         Image(uiImage: image).resizable().scaledToFill().frame(width: wide, height: height).clipped().framed(!bare)
       } else if let image = shown {
-        let size = fitted(image.size)
+        let size = fitted(image.size, within)
         Image(uiImage: image).resizable().scaledToFit().frame(width: size.width, height: size.height).framed()
       } else {
         Group {

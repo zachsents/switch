@@ -560,6 +560,8 @@ CHECKOUT_READER = r"""(d, url, raw, txt) => {
           pipeline: (url.match(/\/checkout\/p\/p-([\d-]+)/) || [])[1] || null,
           recipient: txt(q('#deliver-to-customer-text')).replace(/^Delivering to\s*/i, '') || null, address: txt(q('#deliver-to-address-text')) || null,
           payment: txt(q('#payment-option-text-default')).replace(/^Paying with\s*/i, '') || txt(q('#checkout-paymentOptionPanel')).slice(0, 120) || null,
+          // Each line's product id, in a hidden span beside the line (its title is only Amazon's short name for it).
+          asins: [...d.querySelectorAll('[id^="checkout-item-block-"] [data-testid^="Item_asin_"]')].map(txt),
           items, lines, total: lines['Order total'] || null, subscribe: sns.some(Boolean), delivery: delivery.slice(0, 3),
           arriving: promise || (txt(blocks[0]).match(/Arriving (?:[Tt]oday|[Tt]omorrow|[A-Z][a-z]+,? [A-Z][a-z]+\.? \d{1,2}|[A-Z][a-z]{2,8}\.? \d{1,2})(?:,? \d{4})?(?: \d{1,2}(?::\d\d)? ?[AP]M ?[-–] ?\d{1,2}(?::\d\d)? ?[AP]M)?/) || [null])[0],
           place_button: !!q('input#placeOrder, input[name="placeYourOrder1"]'),
@@ -1192,16 +1194,20 @@ def settle_checkout(session, address, last4, ctx, page=None):
 
 
 def verify(page, product, quantity, address, last4, ceiling):
-    """What the checkout says, checked against what was asked: a list of problems (empty when it's right)."""
+    """What the checkout says, checked against what was asked: a list of problems (empty when it's right). The item is
+    matched by its ASIN, which each size and color has its own of: Amazon words one product's title differently from
+    page to page, and the same for all its sizes."""
     problems = []
     items = page.get("items") or []
     if len(items) != 1:
         problems.append(f"it holds {len(items)} items, not just this one: " + "; ".join((i.get("title") or i.get("text") or "")[:60] for i in items))
     else:
         it = items[0]
-        want, got = norm(product.get("title")), norm(it.get("title"))
-        if not got or not (got.startswith(want[:40]) or want.startswith(got[:40])):
-            problems.append(f"its item is \"{(it.get('title') or '')[:80]}\", not \"{(product.get('title') or '')[:80]}\"")
+        asins = page.get("asins") or []
+        if not product.get("asin") or len(asins) != 1 or not re.fullmatch(r"[A-Z0-9]{10}", asins[0]):
+            problems.append(f"which product its item \"{(it.get('title') or '')[:80]}\" is can't be read (ASIN: {', '.join(asins) or 'none'})")
+        elif asins[0] != product["asin"]:
+            problems.append(f"its item is \"{(it.get('title') or '')[:80]}\" ({asins[0]}), not \"{(product.get('title') or '')[:80]}\" ({product['asin']})")
         if it.get("quantity") not in (None, quantity):
             problems.append(f"its quantity is {it.get('quantity')}, not {quantity}")
     return problems + shared_checks(page, address, last4, ceiling)
@@ -1818,7 +1824,7 @@ def press_place(c, ceiling, tell, ctx):
             page = checkout_now(session)
         if not page.get("spc"):
             raise ReorderError(f"The checkout isn't open any more (the tab is on {page.get('url')}); build it again")
-        problems = verify(page, {"title": c["title"]}, c["quantity"], c["address_words"], c["card_last4"], ceiling)
+        problems = verify(page, {"asin": c["asin"], "title": c["title"]}, c["quantity"], c["address_words"], c["card_last4"], ceiling)
     if problems:
         raise ReorderError("The checkout changed, so nothing was ordered: " + "; ".join(problems))
     total = page.get("total")
@@ -2271,7 +2277,7 @@ def reorder(item: str = None, order: str = None, quantity: int = 1, variant: dic
     """Buy again something the user has bought on Amazon, in one step: finds it in their order history (words from its
     title, its ASIN or link, or the order), opens that exact variant (variant changes a size or color), checks it's in
     stock, presses Buy Now (a checkout of it alone; their cart stays out of it), sets the address and
-    card (config's, unless given), and checks the checkout: one item, that title and quantity, no Subscribe & Save, the
+    card (config's, unless given), and checks the checkout: one item, that product (its ASIN) and quantity, no Subscribe & Save, the
     address, the card, the total under the ceiling. Without place it stops there, holds the tab, and answers the
     checkout (total, arrival, a screenshot) with an approval to put up as it is; place sends it later. With place:
     true it presses Place your order once, confirms the order in Your Orders, records amazon-order:<number> and
