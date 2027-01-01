@@ -82,7 +82,7 @@ struct PortalPreview: View {
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Screen")
-      .background { Shown { up = true } }
+      .background { Arrived { up = true } }
       .fullScreenCover(isPresented: $open) {
         PortalScreen(phone: phone, id: item.id) { open = false }
       }
@@ -92,7 +92,7 @@ struct PortalPreview: View {
 
 /// Says what it's in is all the way on screen: a sheet done coming up. One closed on its way up
 /// never says it.
-private struct Shown: UIViewControllerRepresentable {
+private struct Arrived: UIViewControllerRepresentable {
   let done: () -> Void
 
   func makeUIViewController(context: Context) -> Telling { Telling(done) }
