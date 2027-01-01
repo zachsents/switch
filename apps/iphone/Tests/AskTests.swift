@@ -93,7 +93,7 @@ import XCTest
       let item = ActionItem(.object(open), at: 1)
       for (width, text) in [(320.0, 1.0), (375, 1), (440, 1), (320, 1.6), (440, 1.6)] {
         SIS.scale = text
-        let at = "\(name) \(Int(width)) x\(text)"
+        let at = "\(name) \(Int(width)) \(Int(text * 100))%"
         let shot = try await draw(AskCard(phone: phone, item: item) {}, width: width, as: at)
         XCTAssertLessThanOrEqual(shot.wide, width, at)
         for (side, tall) in strays(shot.image, margin: 14) { XCTAssertLessThanOrEqual(tall, 2, "\(at): something in the \(side) margin") }
@@ -101,9 +101,16 @@ import XCTest
     }
   }
 
+  /// The page without the system's blur at its top, which tints the margins too.
+  private struct Plain: ViewModifier {
+    func body(content: Content) -> some View {
+      if #available(iOS 26, *) { content.scrollEdgeEffectHidden() } else { content }
+    }
+  }
+
   /// The card in a window of its own, tall enough to show all of it, and how wide its page is.
   private func draw(_ card: some View, width: CGFloat, as name: String) async throws -> (image: UIImage, wide: CGFloat) {
-    let host = UIHostingController(rootView: card.background(SIS.paper).preferredColorScheme(.dark))
+    let host = UIHostingController(rootView: card.modifier(Plain()).background(SIS.paper).preferredColorScheme(.dark))
     host.safeAreaRegions = []
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 2400))
     window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first

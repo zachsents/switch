@@ -81,7 +81,7 @@ struct KeyStyle: ButtonStyle {
 
   func makeBody(configuration: Configuration) -> some View {
     KeyBody(go: go, down: configuration.isPressed, wide: wide) {
-      configuration.label.multilineTextAlignment(.leading).padding(.vertical, wide ? 10 : 5)
+      configuration.label.multilineTextAlignment(.leading).padding(.vertical, wide ? 10 : 4)
     }
   }
 }
