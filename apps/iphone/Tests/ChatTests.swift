@@ -215,12 +215,14 @@ private struct Pages: View {
     return off
   }
 
-  /// A page pushed on what's held has its last lines on it from the first of it that's seen, and they stay where they are
-  /// as the others come in over them: it slid in blank. It's counted as there (`Phone.showing`) once they are.
+  /// A page pushed on what's held has its last lines on it a frame after it's up, and they stay where they are as the
+  /// others come in over them: it slid in blank, two frames and more. Only its own may be bare: made in that one, they
+  /// held its sliding in up. It's counted as there (`Phone.showing`) once they are. Opened on its newest line, as a
+  /// notification opens it, it's sent there as it appears, and is no later for it.
   func testComesUpOnItsLastLines() async throws {
     UIView.setAnimationsEnabled(false)
     defer { UIView.setAnimationsEnabled(true) }
-    for route in [Route.space("garden"), .thread("task-1")] {
+    for (route, at) in [(.space("garden"), nil), (.space("garden"), 149), (.thread("task-1"), nil)] as [(Route, Int?)] {
       phone.brain.hold(
         1000,
         Snapshot([
@@ -232,7 +234,8 @@ private struct Pages: View {
       try await Task.sleep(for: .milliseconds(500))
       let screen = CGRect(x: 0, y: 0, width: window.bounds.width - 40, height: window.bounds.height)
       let under = try look(screen)
-      phone.open(route)
+      let page = "\(route)\(at == nil ? "" : ", on its newest line")"
+      if let at { phone.open("garden", at: at) } else { phone.open(route) }
       var (looks, there): ([[Int]], [Bool]) = ([], [])
       for _ in 0..<90 {
         await Frames.pass(1)
@@ -245,20 +248,21 @@ private struct Pages: View {
       let box = Int(column.convert(column.bounds, to: window).maxY)
       let end = box - 120..<box
       let last = Array(try look(screen)[end])
-      XCTAssertGreaterThan(Set(last).count, 20, "nothing's drawn at the end of \(route)")
+      XCTAssertGreaterThan(Set(last).count, 20, "nothing's drawn at the end of \(page)")
       // In each frame: the red page still, its last lines where they stay, nothing, or something else.
       let seen = looks.map { rows -> Character in
         let now = Array(rows[end])
         if zip(now, under[end]).allSatisfy({ abs($0 - $1) < $1 / 10 }) { return "r" }
         return moved(last, now) == 0 ? "l" : Set(now).count < 3 ? "0" : "x"
       }
-      let up = try XCTUnwrap(seen.firstIndex { $0 != "r" }, "\(route) never came up")
-      XCTAssertEqual(Set(seen[up...]), ["l"], "\(route) came up without its last lines: \(String(seen))")
-      let counted = try XCTUnwrap(there.firstIndex(of: true), "\(route) was never counted as there")
-      let drawn = try XCTUnwrap(seen.firstIndex(of: "l"), "\(route)'s last lines never came: \(String(seen))")
-      XCTAssertLessThanOrEqual(drawn, counted + 2, "\(route) was counted as there before it was: \(String(seen))")
+      let up = try XCTUnwrap(seen.firstIndex { $0 != "r" }, "\(page) never came up")
+      XCTAssertEqual(Set(seen[(up + 1)...]), ["l"], "\(page) came up without its last lines: \(String(seen))")
+      let counted = try XCTUnwrap(there.firstIndex(of: true), "\(page) was never counted as there")
+      let drawn = try XCTUnwrap(seen.firstIndex(of: "l"), "\(page): its last lines never came: \(String(seen))")
+      XCTAssertLessThanOrEqual(drawn, counted + 2, "\(page) was counted as there before it was: \(String(seen))")
       window.rootViewController = nil
       phone.path = []
+      phone.chatAt = [:]
       phone.brain.reset()
     }
   }

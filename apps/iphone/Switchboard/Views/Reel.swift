@@ -43,7 +43,9 @@ struct Reel<Row: Identifiable & Equatable, Content: View, Foot: View>: View wher
         ForEach(plan.made.map { Seat(at: $0, row: rows[$0]) }) { s in
           Drawn(row: s.row, content: content).equatable().transition(.identity).layoutValue(key: Which.self, value: s.at)
         }
-        VStack(alignment: .leading, spacing: 0) { foot }.layoutValue(key: Which.self, value: ids.count)
+        if plan.begun {
+          VStack(alignment: .leading, spacing: 0) { foot }.transition(.identity).layoutValue(key: Which.self, value: ids.count)
+        }
         OnLayout { [scroller] in scroller.placed(in: $0) }
       }
     }

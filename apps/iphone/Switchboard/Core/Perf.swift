@@ -301,31 +301,30 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
 @MainActor
 final class Frames: NSObject {
   private var left: Int
-  private var done: CheckedContinuation<Void, Never>?
-  private var link: CADisplayLink?
+  private let done: () -> Void
 
-  private init(_ count: Int) { left = count }
+  private init(_ count: Int, _ done: @escaping () -> Void) {
+    (left, self.done) = (count, done)
+    super.init()
+    // It holds this until it's invalidated.
+    CADisplayLink(target: self, selector: #selector(tick)).add(to: .main, forMode: .common)
+  }
 
   /// Returns once `count` frames have begun. Two is the least that's sure to be past the one being
   /// made now.
   static func pass(_ count: Int = 2) async {
-    let frames = Frames(count)
-    await withCheckedContinuation { done in
-      frames.done = done
-      let link = CADisplayLink(target: frames, selector: #selector(tick))
-      link.add(to: .main, forMode: .common)
-      frames.link = link
-    }
+    await withCheckedContinuation { done in _ = Frames(count) { done.resume() } }
   }
 
-  @objc private func tick() {
+  /// Calls `make` as the next frame begins, so what it changes is in that one: what waits on `pass` goes
+  /// on a turn later, and is in the one after. Called as a page is laid out, that's past the page's own.
+  static func next(_ make: @escaping () -> Void) { _ = Frames(1, make) }
+
+  @objc private func tick(_ link: CADisplayLink) {
     left -= 1
     guard left <= 0 else { return }
-    // It holds this until it's invalidated.
-    link?.invalidate()
-    link = nil
-    done?.resume()
-    done = nil
+    link.invalidate()
+    done()
   }
 }
 
