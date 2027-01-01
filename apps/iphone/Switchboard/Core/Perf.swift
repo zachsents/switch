@@ -289,7 +289,7 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
       "at": .number((Date().timeIntervalSince1970 * 1000).rounded()), "data": data,
     ]
     if let binary { payload["binary"] = .string(binary) }
-    Outbox.shared.add(.emit, "client.perf", .object(payload), id: "perf-\(UUID().uuidString)")
+    Outbox.shared.report(.object(payload), id: "perf-\(UUID().uuidString)")
   }
 
   nonisolated private static func ms(_ seconds: Double) -> Double { (seconds * 10_000).rounded() / 10 }
