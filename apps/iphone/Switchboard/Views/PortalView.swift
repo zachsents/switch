@@ -15,10 +15,13 @@ struct PortalWeb: UIViewRepresentable {
   /// Only shows it: a card's preview.
   let watch: Bool
   var onEnd: () -> Void = {}
+  /// One has been made since the app started: the first loads WebKit, on the main thread.
+  static var loaded = false
 
   func makeCoordinator() -> Coordinator { Coordinator() }
 
   func makeUIView(context: Context) -> WKWebView {
+    Self.loaded = true
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
     config.userContentController.add(context.coordinator, name: "portal")
@@ -121,33 +124,53 @@ private struct Arrived: UIViewControllerRepresentable {
   }
 }
 
-/// The screen full screen, driven: the ask's title and Close above it.
+/// The screen full screen, driven: the ask's title and Close above it. A tapped notification opens it
+/// by itself, maybe before the ask is here.
 struct PortalScreen: View {
   struct Showing: Identifiable { let id: String }
 
   let phone: Phone
   let id: String
   let close: () -> Void
+  /// It's all the way up, and not closed on its way: the launch's first web view holds the main thread.
+  @State private var up = PortalWeb.loaded
+  @State private var left = false
+  /// It has shown an open ask.
+  @State private var wasOpen = false
 
   private var item: ActionItem? { phone.brain.actions[id] }
+  private var isOpen: Bool { item?.status == "open" }
 
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 8) {
         Text(item?.title ?? "").font(SIS.text(15, weight: .semibold)).foregroundStyle(SIS.ink).lineLimit(1)
         Spacer(minLength: 8)
-        Button("Close", action: close).buttonStyle(KeyStyle())
+        Button("Close") {
+          left = true
+          close()
+        }
+        .buttonStyle(KeyStyle())
       }
       .padding(.horizontal, SIS.inset).frame(height: SIS.row)
       .background(SIS.paper)
       Hairline()
-      if let credential = phone.credential, item?.status == "open" {
-        PortalWeb(credential: credential, item: id, watch: false, onEnd: close)
-          .ignoresSafeArea(.container, edges: .bottom)
+      if let credential = phone.credential, isOpen {
+        if up {
+          PortalWeb(credential: credential, item: id, watch: false, onEnd: close)
+            .ignoresSafeArea(.container, edges: .bottom)
+        } else {
+          Color.black
+        }
+      } else if !wasOpen, !phone.current {
+        // Raised since the phone was last up to date: on its way, as for the ask's sheet.
+        ProgressView().tint(SIS.ink).frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         Color.black.onAppear(perform: close)
       }
     }
     .background(Color.black)
+    .background { Arrived { if !left { up = true } } }
+    .onChange(of: isOpen, initial: true) { _, open in if open { wasOpen = true } }
   }
 }
