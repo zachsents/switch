@@ -64,6 +64,10 @@ struct PortalPreview: View {
   let phone: Phone
   let item: ActionItem
   @State private var open = false
+  /// The card is up. A launch's first web view loads WebKit on the main thread: made with the card, it
+  /// held the card still on its way up (on the phone, half of a 193 ms stall). Black until then, as the
+  /// page is until its picture comes.
+  @State private var up = false
 
   var body: some View {
     if let credential = phone.credential {
@@ -71,13 +75,17 @@ struct PortalPreview: View {
         ZStack {
           Color.black
           // Not while the full screen is open: it pauses, as Switchboard's did.
-          if !open { PortalWeb(credential: credential, item: item.id, watch: true) }
+          if up, !open { PortalWeb(credential: credential, item: item.id, watch: true) }
         }
         .aspectRatio(16 / 9, contentMode: .fit)
         .frame(maxWidth: .infinity)
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Screen")
+      .task {
+        await Frames.pass(40)
+        up = true
+      }
       .fullScreenCover(isPresented: $open) {
         PortalScreen(phone: phone, id: item.id) { open = false }
       }
