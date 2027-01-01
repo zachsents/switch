@@ -158,7 +158,7 @@ const after = async (dir: string, script: string, before: string | null = null) 
   )
 }
 
-const stale = (hours: number) => `The second copy hasn't pulled in ${String(hours)} hours`
+const stale = (hours: number) => `Nothing pulled in ${String(hours)} hours`
 
 test("one outage is one surprise, whatever its hours, open until a backup works", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "backup-key-"))
@@ -168,7 +168,7 @@ test("one outage is one surprise, whatever its hours, open until a backup works"
     const fails = (hours: number) => `echo "${stale(hours)}" >&2; exit 1`
     const open = (hours: number, times: number) => [
       {
-        id: "backup:The second copy hasn't pulled in # hours",
+        id: "backup:Nothing pulled in # hours",
         text: `A backup failed: ${stale(hours)}`,
         times,
       },
