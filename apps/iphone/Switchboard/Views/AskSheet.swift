@@ -45,7 +45,7 @@ struct DecidedCard: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
+      AskColumn {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           AskEnding(item: item)
           Text(item.title).font(SIS.text(17, weight: .semibold)).foregroundStyle(SIS.ink)
@@ -89,6 +89,12 @@ struct AskCard: View {
 
   /// How long what's done is held for Undo, in the Outbox (ms).
   private static let holdFor = 5000.0
+  /// A key that keeps its width while those beside it give way.
+  private static let kept: Jot.Style = {
+    var style = Jot.Style()
+    style.keep = true
+    return style
+  }()
   /// How long typing rests before a draft's edit is sent; it's kept in the Outbox at each keystroke (ms).
   private static let saveAfter = 800.0
 
@@ -114,7 +120,7 @@ struct AskCard: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
+      AskColumn {
         Text(item.title)
           .font(SIS.text(17, weight: .semibold)).foregroundStyle(SIS.ink)
           .padding(.horizontal, SIS.inset).padding(.top, 20).padding(.bottom, 10)
@@ -176,7 +182,7 @@ struct AskCard: View {
   // MARK: By kind
 
   @ViewBuilder private var answer: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    AskColumn(gap: 12) {
       ForEach(Array(item.drafts.enumerated()), id: \.offset) { i, d in
         VStack(alignment: .leading, spacing: 4) {
           Text(d.label).font(SIS.text(12, weight: .medium)).foregroundStyle(SIS.ink2)
@@ -188,17 +194,9 @@ struct AskCard: View {
       }
       if item.kind == .question {
         ForEach(Array(item.options.enumerated()), id: \.offset) { i, o in
-          let widgets = item.widgets.filter { $0.option == i }
-          VStack(alignment: .leading, spacing: 8) {
-            if !widgets.isEmpty {
-              AskWidgets(phone: phone, widgets: widgets).padding(.horizontal, -SIS.inset)
-            }
-            HStack(spacing: 8) {
-              AskFiles(phone: phone, files: item.files.filter { $0.option == i }, inset: false)
-              Button(o) { hold(o, "item.answer", ["choice": .string(o)]) }
-                .buttonStyle(KeyStyle())
-            }
-          }
+          AskChoice(
+            phone: phone, label: o, files: item.files.filter { $0.option == i }, widgets: item.widgets.filter { $0.option == i }
+          ) { hold(o, "item.answer", ["choice": .string(o)]) }
         }
         HStack(spacing: 8) {
           TextField("Answer", text: $typed, axis: .vertical)
@@ -219,25 +217,28 @@ struct AskCard: View {
   }
 
   @ViewBuilder private var keys: some View {
-    HStack(spacing: 8) {
-      if let a = item.assist {
-        Button(a.label) { run { try await phone.assist(a) } }.buttonStyle(KeyStyle())
+    // As many lines of them as they need, Dismiss beside the last.
+    FlowLayout(.flow(Jot.Flow(dir: .across, gap: 8, align: .end, justify: .between))) {
+      FlowLayout(.flow(Jot.Flow(dir: .across, gap: 8, lineGap: 8, align: .start, wrap: true))) {
+        if let a = item.assist {
+          Button(a.label) { run { try await phone.assist(a) } }.buttonStyle(KeyStyle())
+        }
+        ForEach(item.links, id: \.self) { l in
+          Button("\(l.label) ↗") { openURL(l.url) }.buttonStyle(KeyStyle(go: item.owner))
+        }
+        switch item.owner ? nil : item.kind {
+        case .approval:
+          Button("Approve") { approve() }.buttonStyle(KeyStyle(go: true))
+          Button("Decline") { hold("Declined", "item.answer", ["approved": false]) }
+            .buttonStyle(KeyStyle())
+        case .task:
+          Button("Done") { hold("Done", "item.close", ["status": "done"]) }.buttonStyle(KeyStyle(go: true))
+        case .question, .sealed, nil:
+          EmptyView()
+        }
       }
-      ForEach(item.links, id: \.self) { l in
-        Button("\(l.label) ↗") { openURL(l.url) }.buttonStyle(KeyStyle(go: item.owner))
-      }
-      switch item.owner ? nil : item.kind {
-      case .approval:
-        Button("Approve") { approve() }.buttonStyle(KeyStyle(go: true))
-        Button("Decline") { hold("Declined", "item.answer", ["approved": false]) }
-          .buttonStyle(KeyStyle())
-      case .task:
-        Button("Done") { hold("Done", "item.close", ["status": "done"]) }.buttonStyle(KeyStyle(go: true))
-      case .question, .sealed, nil:
-        EmptyView()
-      }
-      Spacer(minLength: 0)
       Button("Dismiss") { hold("Dismissed", "item.close", ["status": "dismissed"]) }.buttonStyle(KeyStyle())
+        .layoutValue(key: JotBox.self, value: Self.kept)
     }
   }
 
@@ -401,6 +402,58 @@ struct AskCard: View {
         failure = error.localizedDescription
       }
     }
+  }
+}
+
+/// A card's parts one under another, each offered the card's width and held to it: an HStack or a VStack
+/// takes its widest part's, and one picture too wide once had the whole card laid past the screen's edges.
+private struct AskColumn<Parts: View>: View {
+  var gap: CGFloat = 0
+  @ViewBuilder let parts: Parts
+
+  var body: some View { FlowLayout(.flow(Jot.Flow(gap: gap))) { parts } }
+}
+
+/// One of a question's options, a key as wide as the card: its picture and its words, pressed
+/// anywhere; a long press has the picture's menu. Several pictures, other files and widgets are over
+/// it, each with its own touches.
+struct AskChoice: View {
+  let phone: Phone
+  let label: String
+  let files: [ActionItem.File]
+  let widgets: [ActionItem.Widget]
+  let pick: () -> Void
+
+  /// The room a picture has, whatever its shape, so every option's words start at one place and
+  /// nothing moves under a finger as pictures come in.
+  private static let room = CGSize(width: 128, height: 84)
+
+  var body: some View {
+    let pictures = files.filter { $0.attachment?.kind == .image }
+    let own = pictures.count == 1 ? pictures[0] : nil
+    AskColumn(gap: 8) {
+      if !widgets.isEmpty { AskWidgets(phone: phone, widgets: widgets).padding(.horizontal, -SIS.inset) }
+      AskFiles(phone: phone, files: files.filter { $0 != own }, inset: false)
+      if let picture = own?.attachment {
+        key(picture).modifier(Opens(attachment: picture, taps: false))
+      } else {
+        key(nil)
+      }
+    }
+  }
+
+  private func key(_ picture: Attachment?) -> some View {
+    Button(action: pick) {
+      HStack(spacing: 12) {
+        if let picture {
+          RemoteImage(url: Blobs.source(picture), key: Drawn.key(picture), within: Self.room)
+            .frame(width: Self.room.width, height: Self.room.height)
+            .accessibilityHidden(true)
+        }
+        Text(label)
+      }
+    }
+    .buttonStyle(KeyStyle(wide: true))
   }
 }
 
