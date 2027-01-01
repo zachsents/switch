@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { Camera, eyeFor, makeRtspsEye, rtspsEye, tlsEye } from "./camera.ts"
+import { Camera, eyeFor, makeRtspsEye, rtspsEye, shapeOf, tlsEye } from "./camera.ts"
 import { fakeSpawner } from "./testing.ts"
 
 const conn = { host: "192.0.2.10", serial: "31B8AP000000000", accessCode: "a1b2C3d4" }
@@ -13,6 +13,27 @@ describe("camera", () => {
     expect(eyeFor("P1S")).toBe(tlsEye)
     expect(eyeFor("A1")).toBe(tlsEye)
     expect(eyeFor("P2S")).toBe(rtspsEye)
+  })
+
+  test("its shape is its frame's own, and its model's until there's one", async () => {
+    const header = (width: number, height: number) =>
+      Buffer.from([
+        // A start, a table of its own, then the frame's header.
+        ...[0xff, 0xd8, 0xff, 0xdb, 0, 4, 1, 2, 0xff, 0xc0, 0, 11, 8],
+        ...[height >> 8, height & 255, width >> 8, width & 255, 1, 1, 0x11, 0, 0xff, 0xd9],
+      ])
+    expect(shapeOf(header(1680, 1080))).toBe(1680 / 1080)
+    expect(shapeOf(jpegN(1))).toBeUndefined()
+    const { spawner } = fakeSpawner(({ out, close }) => {
+      out(header(1280, 720))
+      close(0)
+    })
+    const camera = new Camera("h2c", makeRtspsEye({ spawner, everyMs: 5, read: () => conn }), "H2C")
+    expect(camera.shape).toBe(1680 / 1080)
+    await camera.frame()
+    camera.stop()
+    expect(camera.shape).toBe(16 / 9)
+    expect(new Camera("p1s", tlsEye, "P1S").shape).toBe(16 / 9)
   })
 
   test("an RTSPS camera gives a new live frame per pull, then stops pulling when let go", async () => {

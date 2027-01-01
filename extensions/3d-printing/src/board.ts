@@ -1,5 +1,5 @@
-// A printer's widget as its Jot draws it: its live camera with its line laid on it
-// (its mark, name, where it's at, time left), and under the picture a Pick per AMS slot and the
+// A printer's widget as its Jot draws it: its line (its mark, name, where it's at, time left),
+// its live camera with nothing on it, and under the picture a Pick per AMS slot and the
 // external spool, each setting what that slot holds with set_filament, and under those its heaters
 // (heat), the extruder (extrude) and the AMS's load (load).
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
@@ -148,7 +148,7 @@ const span = (minutes: number) => {
 const timeOf = (ms: number) =>
   new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
 
-/** Where it's at, as its plate says it: "Printing 43% · 1h 12m left", "Done 12:23 AM", "Idle". */
+/** Where it's at, as its line says it: "Printing 43% · 1h 12m left", "Done 12:23 AM", "Idle". */
 const stateOf = (v: View, doneAt: number | null) => {
   switch (v.phase) {
     case "printing": {

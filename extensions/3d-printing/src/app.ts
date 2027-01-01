@@ -805,7 +805,7 @@ export class Printers extends Context.Service<
         }
         const add = (printer: Printer) => {
           const link = new Link(printer.id, SIM ? simDial : mqttDial, COMMANDS)
-          const camera = new Camera(printer.id, SIM ? simEye : eyeFor(printer.model))
+          const camera = new Camera(printer.id, SIM ? simEye : eyeFor(printer.model), printer.model)
           const reach = new Reach({
             printer: printer.id,
             name: () => e.printer.name,
@@ -2830,8 +2830,8 @@ const wait = tool(
 // ── Widgets ──
 
 /**
- * One printer as its widget draws it: its live camera, its line laid on the picture (its mark when
- * it needs someone, its name, where it's at), and a Pick per AMS slot and the external spool. Only the
+ * One printer as its widget draws it: its line (its mark when it needs someone, its name, where it's
+ * at), its live camera in its own shape, and a Pick per AMS slot and the external spool. Only the
  * user's clients call it.
  */
 const cardTool = (p: Printer) =>
@@ -2848,14 +2848,17 @@ const cardTool = (p: Printer) =>
           line: lineOf(v, printers.doneAt(v)),
           heat: { cells: controlsFor(v, busy) },
           camera: { printer: p.id, fresh: true },
+          // A printer that's off has no picture, and no room is kept for one.
+          on: v.online,
+          shape: e.camera.shape,
         }
       }),
   )
 
 const cards = PRINTERS.map(cardTool)
 
-// A printer is one cell: its live camera, its name on it, what it holds and its heat under it. Every printer's
-// widget keeps the camera's frame, so they sit alike.
+// A printer is one cell: its name and where it's at, its live camera, and what it holds and its heat under
+// that. Nothing lies on the picture, and it's whole, in the camera's own shape.
 const printerWidget = (p: Printer): WidgetDef => ({
   name: `printer-${p.id}`,
   title: p.name,
@@ -2882,14 +2885,13 @@ const printerWidget = (p: Printer): WidgetDef => ({
     Vitals.type,
   ],
   jot: () => `
-feed tool:camera args:@camera every:1000
-  status @line.label mark:@line.mark detail:@line.detail note:@line.note alert:@line.alert
-  col
-    wrap @line.cells
-      pick ^label swatch:^swatch title:^title current:^current args:^args strong:^strong !set_filament
-        ${swapJot(readStock()).join("\n        ")}
-    wrap @heat.cells
-      pick ^label title:^title current:^current args:^args groups:^groups action:^action press:^press strong:^strong
+status @line.label mark:@line.mark detail:@line.detail note:@line.note alert:@line.alert
+feed tool:camera args:@camera every:1000 ratio:@shape when:@on
+wrap @line.cells
+  pick ^label swatch:^swatch title:^title current:^current args:^args strong:^strong !set_filament
+    ${swapJot(readStock()).join("\n    ")}
+wrap @heat.cells
+  pick ^label title:^title current:^current args:^args groups:^groups action:^action press:^press strong:^strong
 `,
 })
 

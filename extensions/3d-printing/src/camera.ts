@@ -172,12 +172,32 @@ export const rtspsEye: Eye = makeRtspsEye()
 /** The camera a model has: RTSPS for X1, H2 and P2S, the JPEG stream on 6000 for the rest. */
 export const eyeFor = (model: string): Eye => (RTSPS_MODELS.has(model) ? rtspsEye : tlsEye)
 
+/** How a JPEG is shaped, its width over its height, as its frame header says; none when it has no such header. */
+export const shapeOf = (jpeg: Buffer): number | undefined => {
+  let at = 2
+  while (at + 9 <= jpeg.length && jpeg[at] === 0xff) {
+    const marker = jpeg[at + 1] ?? 0
+    // A frame header is C0 to CF, but for the tables C4, C8 and CC.
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      const [height, width] = [jpeg.readUInt16BE(at + 5), jpeg.readUInt16BE(at + 7)]
+      return height > 0 && width > 0 ? width / height : undefined
+    }
+    at += 2 + jpeg.readUInt16BE(at + 2)
+  }
+  return undefined
+}
+
+/** A camera's shape before its first frame: an H2's is 1680 x 1080, the rest are 16:9. */
+const shapeBefore = (model: string) => (model.startsWith("H2") ? 1680 / 1080 : 16 / 9)
+
 /** After a stream fails, wait this long before opening another. */
 const RETRY_MS = 5000
 
 export class Camera {
   latest: Frame | undefined
   problem = ""
+  /** Its picture's width over its height: its last frame's, and until there's one its model's. */
+  shape: number
   readonly id: string
   private readonly eye: Eye
   private stream: AbortController | undefined
@@ -192,9 +212,10 @@ export class Camera {
   /** Told each attempt's outcome: null for a frame, else the problem. */
   private readonly watchers = new Set<(problem: string | null) => void>()
 
-  constructor(id: string, eye: Eye) {
+  constructor(id: string, eye: Eye, model = "") {
     this.id = id
     this.eye = eye
+    this.shape = shapeBefore(model)
   }
 
   /** The newest frame for someone looking now. */
@@ -260,6 +281,7 @@ export class Camera {
 
   private got(jpeg: Buffer) {
     this.latest = { jpeg, at: Date.now(), source: "live" }
+    this.shape = shapeOf(jpeg) ?? this.shape
     this.problem = ""
     for (const w of this.waiting) {
       w()
