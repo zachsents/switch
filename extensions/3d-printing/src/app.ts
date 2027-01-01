@@ -81,6 +81,7 @@ import {
   CameraUnreachableEnded,
   StateChanged,
   Vitals,
+  Milestone,
   WatchCaught,
 } from "./events.ts"
 import { isActive, plateMarkerOf, slotsOf, takesJson, trayTempOf, viewOf } from "./state.ts"
@@ -108,7 +109,10 @@ import { holdSleeve, pausedOnSleeve, resumeSleeve } from "./sleeve.ts"
 import { GONE_MS, heldErrors, track } from "./track.ts"
 import { BEAT_MS, heartbeat } from "./vitals.ts"
 import { plateRoute, tunnelUpload } from "./tunnel.ts"
-import type { Seen } from "./track.ts"
+import type { Seen, Tracked } from "./track.ts"
+import { endOf, milestones, PAUSE_MS, toldOf, watchFor } from "./milestones.ts"
+import type { Due, Follow } from "./milestones.ts"
+import { Dark, shoot } from "./frames.ts"
 import { controlsFor, lineOf, readStock, swapJot, writeStock } from "./board.ts"
 
 const APP = "printers"
@@ -438,7 +442,7 @@ export class Printers extends Context.Service<
          */
         const sleeving = new Map<string, Draft[]>()
         const holdUp = (e: Entry, held: Draft[]) => {
-          const id = e.printer.id
+          const { id } = e.printer
           const open = sleeving.get(id)
           if (open) {
             open.push(...held)
@@ -446,25 +450,181 @@ export class Printers extends Context.Service<
           }
           sleeving.set(id, [...held])
           console.error(`${id}: paused on the sleeve code 05008093, resuming`)
-          resumeSleeve({
-            resume: () => resumeJob(e),
-            stillPaused: () => e.link.online() && pausedOnSleeve(view(e)),
-            wait: (ms) => new Promise((done) => setTimeout(done, ms)),
-          })
-            .then((ok) => {
-              const told = sleeving.get(id) ?? []
-              sleeving.delete(id)
+          const resuming = async () => {
+            let ok = false
+            try {
+              ok = await resumeSleeve({
+                resume: async () => {
+                  await resumeJob(e)
+                },
+                stillPaused: () => e.link.online() && pausedOnSleeve(view(e)),
+                wait: async (ms) => {
+                  await Bun.sleep(ms)
+                },
+              })
               if (!ok) {
                 console.error(`${id}: wouldn't resume after 05008093, telling it`)
-                told.forEach(emit)
               }
-            })
-            .catch((err: unknown) => {
-              const told = sleeving.get(id) ?? []
-              sleeving.delete(id)
-              console.error(`${id}: sleeve resume failed: ${String(err)}`)
-              told.forEach(emit)
-            })
+            } catch (error) {
+              console.error(`${id}: sleeve resume failed: ${String(error)}`)
+            }
+            const kept = sleeving.get(id) ?? []
+            sleeving.delete(id)
+            for (const d of ok ? [] : kept) {
+              emit(d)
+            }
+          }
+          void resuming()
+        }
+
+        const starts = new Map<string, Start>()
+        const follows = new Map<string, Follow>()
+        /** Milestones being told (their frames taken), and until when one that couldn't be waits. */
+        const telling = new Map<string, number>()
+        const TELL_AGAIN_MS = 60_000
+        /** What a job's told of changed: kept with it, or on its history's line once another took its place. */
+        const keepTold = (job: Job, change: (keys: readonly string[]) => readonly string[]) => {
+          const now = jobs.get(job.printer)
+          const at = now?.id === job.id ? now : (history().find((x) => x.id === job.id) ?? job)
+          const next = { ...at, told: [...change(toldOf(at))] }
+          if (now?.id === job.id) {
+            setJob(next)
+          } else {
+            record(next)
+          }
+        }
+        /** Whether what came while its frames were taken is the one to tell: an error's pause, a print's end. */
+        const overtaken = (job: Job, d: Due, v: View) => {
+          const now = jobs.get(job.printer)
+          return (
+            (d.what === "error" && v.state === "PAUSE") ||
+            (d.what === "first_layer" && (now?.id !== job.id || now.endedAt !== null))
+          )
+        }
+        /** A milestone's frames taken, its event emitted (its id the same each time, so the brain keeps one), then kept as told. */
+        const tellMilestone = async (e: Entry, job: Job, d: Due) => {
+          if ((telling.get(d.id) ?? 0) > Date.now()) {
+            return
+          }
+          telling.set(d.id, Infinity)
+          try {
+            const shots =
+              d.frames === 0
+                ? undefined
+                : await shoot(
+                    {
+                      frame: async () => await e.camera.frame(),
+                      problem: () => e.camera.problem,
+                      blob: putBlob,
+                    },
+                    e.printer.id,
+                    d.frames,
+                  )
+            const v = view(e)
+            if (overtaken(job, d, v)) {
+              telling.delete(d.id)
+              return
+            }
+            const same = v.online && jobs.get(v.id)?.id === job.id
+            await Effect.runPromise(
+              events.emit({
+                ...Milestone.make({
+                  printer: v.id,
+                  name: v.name,
+                  what: d.what,
+                  file: job.file,
+                  job: job.id,
+                  ...(d.reason === undefined ? {} : { reason: d.reason.slice(0, 300) }),
+                  layer: same ? v.layer : job.layer,
+                  layers: same ? v.layers : job.layers,
+                  percent: same ? v.percent : 0,
+                  endsAt: same ? v.endsAt : null,
+                  ...shots,
+                }),
+                id: `milestone:${d.id}`,
+              }),
+            )
+            const dark = d.what === "first_layer" && shots?.camera !== undefined
+            keepTold(job, (keys) => [...keys, d.key, ...(dark ? ["camera"] : [])])
+            telling.delete(d.id)
+          } catch (error) {
+            telling.set(d.id, Date.now() + TELL_AGAIN_MS)
+            console.error(
+              `milestone ${d.id}: ${error instanceof Error ? error.message : String(error)}`,
+            )
+          }
+        }
+        const darks = new Map<string, Dark>()
+        /** What's due of a printer's job told: on each of its reports, from where it stands. */
+        const mark = (e: Entry, errors: View["errors"]) => {
+          const { id } = e.printer
+          const job = jobs.get(id)
+          if (job === undefined) {
+            return
+          }
+          if (job.endedAt === null && job.told === undefined) {
+            // One running since before these were kept: followed from here, its end told too.
+            keepTold(job, (keys) => keys)
+          }
+          const v = view(e)
+          const now = Date.now()
+          const dark = darks.get(id) ?? new Dark(async () => await e.camera.frame())
+          darks.set(id, dark)
+          dark.look(
+            v.online &&
+              v.state === "RUNNING" &&
+              v.layer >= 1 &&
+              job.endedAt === null &&
+              !toldOf(job).includes("camera"),
+            now,
+          )
+          const out = milestones(follows.get(id), v, job, now, {
+            heardAt: e.link.seenAt,
+            readingSince,
+            recovering: starts.get(id)?.recovering === true || sleeving.has(id),
+            errors,
+            darkSince: dark.since,
+          })
+          follows.set(id, out.follow)
+          if (out.back.length > 0) {
+            keepTold(job, (keys) => keys.filter((k) => !out.back.includes(k)))
+          }
+          for (const d of out.due) {
+            void tellMilestone(e, job, d)
+          }
+          if (v.state === "PAUSE" && job.pausedAt !== undefined && now - job.pausedAt < PAUSE_MS) {
+            wakeAt(e, job.pausedAt + PAUSE_MS)
+          }
+        }
+
+        /** The end of a job replaced before its end was seen, which no later look finds. */
+        const replaced = (e: Entry, changed: readonly Job[]) => {
+          const last = changed.at(-1)
+          for (const j of changed) {
+            const end = j.id === last?.id ? null : endOf(j)
+            if (end !== null && starts.get(e.printer.id)?.recovering !== true) {
+              void tellMilestone(e, j, { ...end, frames: 0 })
+            }
+          }
+        }
+
+        /** A job print sent, as it shows: with the light and the space it was sent with. */
+        const ours = (j: Job, now: number): Job => {
+          const s = sent.get(j.printer)
+          return jobs.get(j.printer)?.id !== j.id &&
+            s !== undefined &&
+            plateStem(s.file) === j.file &&
+            now - s.at < SENT_MS
+            ? { ...j, keepLight: s.light, ...(s.space === null ? {} : { space: s.space }) }
+            : j
+        }
+        /** The print's Live Activity. */
+        const show = ({ kind, key }: NonNullable<Tracked["activity"]>, v: View) => {
+          const run =
+            kind === "start"
+              ? activities.start(key, activityOf(v), jobs.get(v.id)?.space)
+              : activities[kind](key, activityOf(v))
+          run.catch(ignore)
         }
 
         /** What changed since this printer's last report, as events, its job and the print's activity. */
@@ -486,17 +646,7 @@ export class Printers extends Context.Service<
             keepErrors(v.id, errors)
           }
           for (const j of out.jobs) {
-            const s = sent.get(v.id)
-            const ours =
-              jobs.get(v.id)?.id !== j.id &&
-              s !== undefined &&
-              plateStem(s.file) === j.file &&
-              now - s.at < SENT_MS
-            setJob(
-              ours
-                ? { ...j, keepLight: s.light, ...(s.space === null ? {} : { space: s.space }) }
-                : j,
-            )
+            setJob(ours(j, now))
           }
           const sleeve = holdSleeve(v, out.drafts)
           if (sleeve.held.length > 0) {
@@ -511,14 +661,11 @@ export class Printers extends Context.Service<
             }
           }
           if (out.activity) {
-            const { kind, key } = out.activity
-            const space = jobs.get(v.id)?.space
-            const run =
-              kind === "start"
-                ? activities.start(key, activityOf(v), space)
-                : activities[kind](key, activityOf(v))
-            run.catch(ignore)
+            show(out.activity, v)
           }
+          replaced(e, out.jobs)
+          const was = before?.errors
+          mark(e, was === undefined ? [] : v.errors.filter((x) => !was.has(x.code)))
         }
 
         const recorders = new Recorders({
@@ -763,7 +910,6 @@ export class Printers extends Context.Service<
           }
         }
 
-        const starts = new Map<string, Start>()
         const mind = (e: Entry) => {
           const s = starts.get(e.printer.id)
           s?.look()
@@ -864,6 +1010,8 @@ export class Printers extends Context.Service<
           starts.delete(id)
           seen.delete(id)
           told.delete(id)
+          follows.delete(id)
+          darks.delete(id)
           downSince.delete(id)
           broken.delete(id)
           e.reach.close()
@@ -1025,13 +1173,14 @@ const setPlateMarker = (e: Entry, on: boolean) =>
   })
 
 /** Resumes a paused job and waits for the printer to run it: what the resume tool sends. */
-const resumeJob = (e: Entry) =>
-  sendAndConfirm(
+const resumeJob = async (e: Entry) => {
+  await sendAndConfirm(
     e.link,
     jobControl(e.link.nextSeq(), "resume"),
     (r) => stateOf(r) === "RUNNING",
     15_000,
   )
+}
 
 const options = tool(
   "options",
@@ -1822,7 +1971,7 @@ const print = tool(
   "print",
   {
     description:
-      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force; support the part encloses, which may not come out, is a loud warning at the top of the answer with a picture of each spot, never a refusal), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way, or already printing, is refused with where that one is, so one sent again after a cut-off call says whether the first went; FAILED or FINISH from the last job, and its old error codes, never hold a send: it goes, and a printer that refuses or faults on it answers with the printer's own words): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
+      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force; support the part encloses, which may not come out, is a loud warning at the top of the answer with a picture of each spot, never a refusal), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way, or already printing, is refused with where that one is, so one sent again after a cut-off call says whether the first went; FAILED or FINISH from the last job, and its old error codes, never hold a send: it goes, and a printer that refuses or faults on it answers with the printer's own words): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. Then set the answer's `watch` with autonomy_expect (its id, what, when and check as given, your space, and what to do next added to what) and end the turn: it wakes you once the first layers are down, with fresh frames to judge them by, and on a pause, error, stall, lost printer or dead camera, and the print's end; steady printing wakes nothing. Never follow a print with wait, status or camera. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
     input: Schema.Struct({
       printer: Schema.String,
       file: Schema.String,
@@ -1925,6 +2074,7 @@ const print = tool(
         space: caller.space,
         interval: input.timelapse === false ? null : interval,
       }
+      const watch = watchFor(id, e.printer.name, plateStem(name))
       const sending: Sending = {
         file: name,
         total: statSync(send).size,
@@ -1989,6 +2139,7 @@ const print = tool(
           start: { outcome: "sending" as const, progress: progressOf(sending, Date.now()) },
           plan: plan.plan,
           notes,
+          watch,
           check: first.check,
           purge: plan.purge,
         }
@@ -2009,6 +2160,7 @@ const print = tool(
         start,
         plan: plan.plan,
         notes,
+        watch,
         check: first.check,
         purge: plan.purge,
       }
@@ -2772,7 +2924,7 @@ const WAIT_MAX_MIN = 5
 const wait = tool(
   "wait",
   {
-    description: `Follow a printer a short while until something happens: started (a job is on it), printing (the first layer is going down), done (the job ended), layer or percent (reached \`value\`), change (its state moved). It answers at once, reached false with \`stopped\` (paused, failed, cancelled, ended, offline, error) and the printer's state and error codes, when the printer goes anywhere that isn't on the way: act on that, don't wait again. A start print is recovering on its own isn't one (\`start\` says). At most \`minutes\` (default and most ${WAIT_MAX_MIN}); for longer, watch the printers' events instead.`,
+    description: `Follow a printer a short while until something happens: started (a job is on it), printing (the first layer is going down), done (the job ended), layer or percent (reached \`value\`), change (its state moved). It answers at once, reached false with \`stopped\` (paused, failed, cancelled, ended, offline, error) and the printer's state and error codes, when the printer goes anywhere that isn't on the way: act on that, don't wait again. A start print is recovering on its own isn't one (\`start\` says). At most \`minutes\` (default and most ${WAIT_MAX_MIN}); never to follow a print you sent: set the \`watch\` print answers with (autonomy_expect on printers.milestone) and end the turn.`,
     readOnly: true,
     input: Schema.Struct({
       printer: Schema.String,
@@ -2901,7 +3053,8 @@ export const printersApp = defineApp<Printers | AsksService>({
   instructions: [
     "Bambu printers on the LAN, as status lists them (model, external spool, AMS slots A1-A4, HT1 for an AMS HT). Name the printer whenever you report on one.",
     "Designing a part to print: read rules (design) first.",
-    "Printing: inspect STLs made elsewhere and pick the bed face; slice; read the summary (time, filament_g, objects, bed_C) and every check WARNING, and say the time; confirm the printer's bed is clear (FINISH means the last part is likely still on it); FAILED or FINISH and their old errors are the last job's and never hold a send (status: sendable), so send it rather than waiting for idle or asking for the error to be cleared; print (dryRun first to see the plan): it follows the start to the first layer and recovers its known pauses itself, so read its start; when it's still watching, wait until printing (short; it answers at once on a pause or error). Every print records a timelapse (timelapse list; timelapse_saved says where); jobs is the history.",
+    "Printing: inspect STLs made elsewhere and pick the bed face; slice; read the summary (time, filament_g, objects, bed_C) and every check WARNING, and say the time; confirm the printer's bed is clear (FINISH means the last part is likely still on it); FAILED or FINISH and their old errors are the last job's and never hold a send (status: sendable), so send it rather than waiting for idle or asking for the error to be cleared; print (dryRun first to see the plan): it follows the start to the first layer and recovers its known pauses itself, so read its start; then set its answer's watch with autonomy_expect and end the turn, in whatever space the print is for. Every print records a timelapse (timelapse list; timelapse_saved says where); jobs is the history.",
+    "Watching a print: never poll status or camera or block in wait. printers.milestone events say it by themselves, each once per job, `what` being started, first_layer, paused, error, stalled (no progress for 15 min), offline (no word for 5 min), camera (no picture for 10 min), finished or failed, with printer (its id), file, job and reason. One autonomy_expect on them (the `watch` print answers with; for a print started elsewhere, the same `when` on payload.printer and payload.file or payload.job, `check` on finished or failed) lasts the print. A wake shows its camera frames: judge the first layer from those, in that turn, and end on nothing when it's good; look at the camera again only when they hide it.",
     "One part failing mid-print (spaghetti, knocked loose) while the others print fine: skip it rather than stop the job. skip without objects lists the plate's objects with where each sits on the bed (seen from the printer's front); match the failed one on the camera to that, and when you can't tell which it is, ask with the picture instead of guessing.",
     "Swapping the external spool: heat to the old filament's temperature, unload, have the new one fed in, extrude until it runs clean, then set_filament.",
     "heat sets any heater (nozzle, left/right on an H2, bed, chamber on an H2), mid-print too; extrude and load (an AMS slot, or unload) only on an idle printer. The widgets' controls call the same tools.",

@@ -6,6 +6,15 @@ import { fakeSpawner } from "./testing.ts"
 const conn = { host: "192.0.2.10", serial: "31B8AP000000000", accessCode: "a1b2C3d4" }
 const jpegN = (n: number) => Buffer.from([0xff, 0xd8, n, 0xff, 0xd9])
 
+/** A JPEG's start, a table of its own, then its frame header. */
+const header = (width: number, height: number) => {
+  const size = Buffer.alloc(4)
+  size.writeUInt16BE(height, 0)
+  size.writeUInt16BE(width, 2)
+  const start = [0xff, 0xd8, 0xff, 0xdb, 0, 4, 1, 2, 0xff, 0xc0, 0, 11, 8]
+  return Buffer.from([...start, ...size, 1, 1, 0x11, 0, 0xff, 0xd9])
+}
+
 describe("camera", () => {
   test("H2C and X1C and P2S get the RTSPS camera, P1S and A1 the port-6000 one", () => {
     expect(eyeFor("H2C")).toBe(rtspsEye)
@@ -16,12 +25,6 @@ describe("camera", () => {
   })
 
   test("its shape is its frame's own, and its model's until there's one", async () => {
-    const header = (width: number, height: number) =>
-      Buffer.from([
-        // A start, a table of its own, then the frame's header.
-        ...[0xff, 0xd8, 0xff, 0xdb, 0, 4, 1, 2, 0xff, 0xc0, 0, 11, 8],
-        ...[height >> 8, height & 255, width >> 8, width & 255, 1, 1, 0x11, 0, 0xff, 0xd9],
-      ])
     expect(shapeOf(header(1680, 1080))).toBe(1680 / 1080)
     expect(shapeOf(jpegN(1))).toBeUndefined()
     const { spawner } = fakeSpawner(({ out, close }) => {

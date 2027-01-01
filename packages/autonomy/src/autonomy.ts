@@ -11,6 +11,7 @@ import { Effect, Layer } from "effect"
 import { afterChecks } from "./after.ts"
 import { approachWatch } from "./approach.ts"
 import { expectationWorker, expectConfig } from "./expect.ts"
+import type { ExpectConfig } from "./expect.ts"
 import { gateConfig } from "./gate.ts"
 import { itemsConfig } from "./items.ts"
 import { memoryConfig } from "./memory.ts"
@@ -83,6 +84,8 @@ export interface AutonomyConfig {
   /** A condition's line in a space's chat, when it has one. */
   readonly openLine: TriageConfig["openLine"]
   readonly openLines: TriageConfig["openLines"]
+  /** The files a wake's events carry, as its turn takes them. */
+  readonly attached?: ExpectConfig["attached"]
 }
 
 // The slots sit below Sessions, so they get models of their own, on the ClaudeCode the core gives
@@ -151,6 +154,7 @@ export const autonomyWorkers = (config: AutonomyConfig) =>
         expectationWorker({
           threadOf: config.threadOf,
           kick: sessions.kick,
+          ...(config.attached !== undefined && { attached: config.attached }),
         }),
       )
       // And by the checks that come after a message is in the chat, such as its links.

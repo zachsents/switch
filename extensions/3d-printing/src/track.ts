@@ -101,6 +101,8 @@ const begin = (v: View, file: string, startedAt: number | null, now: number): Jo
   layers: v.layers,
   keepLight: false,
   lightAt: 0,
+  // One first seen well under way: its start and first layer came before.
+  told: startedAt === null && v.layer >= 2 ? ["started", "first_layer"] : [],
   timelapse: { status: "none" },
 })
 
@@ -311,7 +313,12 @@ const first = (v: View, seen: Seen, kept: Job | undefined, now: number): Tracked
       jobs: [{ ...job, endedAt: now, outcome: "stopped" }],
     }
   }
-  return { seen, drafts: [], activity: { kind: "end", key: v.id }, jobs: [] }
+  // One still open, the printer idle on another plate or none: it's over, its end not seen.
+  const over: Job[] =
+    kept?.endedAt === null
+      ? [{ ...kept, endedAt: now, outcome: "stopped", reason: "its end wasn't seen" }]
+      : []
+  return { seen, drafts: [], activity: { kind: "end", key: v.id }, jobs: over }
 }
 
 /**

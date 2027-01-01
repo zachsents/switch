@@ -16,34 +16,36 @@ const pause = JobPaused.make({
   layers: 9,
 })
 
+const hands = (fails: number) => {
+  const log = { resumes: 0, waits: 0 }
+  return {
+    log,
+    hands: {
+      resume: async () => {
+        await Promise.resolve()
+        log.resumes += 1
+        if (log.resumes <= fails) {
+          throw new Error("ERROR STATE")
+        }
+      },
+      stillPaused: () => true,
+      wait: async () => {
+        await Promise.resolve()
+        log.waits += 1
+      },
+    },
+  }
+}
+
 describe("a pause on the sleeve code", () => {
   test("its pause card is held, another code's isn't", () => {
-    const sleeve = holdSleeve(paused(0x05008093), [pause])
+    const sleeve = holdSleeve(paused(0x05_00_80_93), [pause])
     expect(sleeve.pass).toHaveLength(0)
     expect(sleeve.held).toHaveLength(1)
-    const other = holdSleeve(paused(0x05008062), [pause])
+    const other = holdSleeve(paused(0x05_00_80_62), [pause])
     expect(other.pass).toHaveLength(1)
     expect(other.held).toHaveLength(0)
   })
-
-  const hands = (fails: number) => {
-    const log = { resumes: 0, waits: 0 }
-    return {
-      log,
-      hands: {
-        resume: async () => {
-          log.resumes++
-          if (log.resumes <= fails) {
-            throw new Error("ERROR STATE")
-          }
-        },
-        stillPaused: () => true,
-        wait: async () => {
-          log.waits++
-        },
-      },
-    }
-  }
 
   test("resumes at once", async () => {
     const h = hands(0)

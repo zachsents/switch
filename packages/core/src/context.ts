@@ -140,9 +140,10 @@ const SILENT = [
 /**
  * A machine's readings, with or without a stream: state its alarms, presence and health read as it
  * comes, never news of a space (triage's `STATE`). Dec 20-29, with the state above, these were a
- * third of what the tagger asked the decision model about.
+ * third of what the tagger asked the decision model about. A job's progress and its milestones too: its
+ * card shows one, and the work that set a watch hears the other; its outcome is an event of its own.
  */
-const READINGS = [".vitals", ".attention"]
+const READINGS = [".vitals", ".attention", "_progress", ".milestone"]
 
 const unsaid = (type: string) =>
   SILENT.some((p) => type.startsWith(p)) || READINGS.some((suffix) => type.endsWith(suffix))

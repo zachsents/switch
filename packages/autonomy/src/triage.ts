@@ -938,9 +938,9 @@ const OWN = [
 /**
  * State, not news. A Mac's attention and vitals: Switchboard read them for its Macs line and health,
  * and no kernel woke on them. A job's progress: its card shows that, never a line (Switchboard's
- * activities, core docs.md).
+ * activities, core docs.md). A job's milestones: for the work that set a watch on them.
  */
-const STATE = [".attention", ".vitals", "_progress"]
+const STATE = [".attention", ".vitals", "_progress", ".milestone"]
 
 const sorted = (through: number, items: unknown[], ms: number, cost: number): Incoming => ({
   id: EventId.make(`sorted:${through}`),

@@ -13,7 +13,7 @@ General FDM rules for Bambu P1-series printers, learned from failed prints. `des
 7. **Re-check after any change**: a re-orientation, re-arrange, new support setting or re-slice resets this list. Auto-arrange rotates parts too.
 8. **Full start routine (purge) after a filament swap, a jam or a failed first layer.** Make sure the spool turns freely.
 9. **Paid parts and experiments never share a plate.**
-10. **Watch the first layers** and any layer the check flagged.
+10. **Watch the first layers** and any layer the check flagged: set the watch `print` answers with, which wakes you with camera frames once the first layers are down. Never poll for it.
 
 ## Failure patterns and default settings
 

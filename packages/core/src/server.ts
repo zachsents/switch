@@ -100,6 +100,7 @@ import {
   outboundSent,
   sealedRoute,
 } from "./asks.ts"
+import { attached } from "./attached.ts"
 import { blobsRoute } from "./blobs.ts"
 import { draftConfig, draftRoute } from "./draft.ts"
 import { checkpointer } from "./checkpointer.ts"
@@ -855,8 +856,8 @@ const layerTriage = Layer.unwrap(
 
 // What acts on its own: none of it in a canary.
 const layerWorkers = Layer.unwrap(
-  CoreConfig.pipe(
-    Effect.map((c) =>
+  Effect.all([CoreConfig, Blobs]).pipe(
+    Effect.map(([c, blobs]) =>
       c.canary
         ? Layer.empty
         : Layer.mergeAll(
@@ -866,7 +867,11 @@ const layerWorkers = Layer.unwrap(
             layerIphonePushes,
             asksWorker,
             appAsks,
-            autonomyWorkers({ ...autonomy, measured: measured(c.brain) }),
+            autonomyWorkers({
+              ...autonomy,
+              measured: measured(c.brain),
+              attached: (files) => attached(blobs, files),
+            }),
             layerNotify,
             layerMove,
             migrations,

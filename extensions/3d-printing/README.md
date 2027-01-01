@@ -48,6 +48,15 @@ On the machine that runs it:
   its view that isn't a print. Every verdict is kept with its frames in `watch/` (frames of checks
   that didn't act for 14 days); `watch` answers frames, checks and dollars per day. The models are
   the core's (`models/see`, through the gateway), so the extension holds no key.
+- A print's milestones (`src/milestones.ts`) are `printers.milestone` events for the work that watches it, no model
+  involved: started, first_layer (layer 2 begun and 3 minutes of printing, with two camera frames 10 s apart),
+  paused (30 s, and nothing recovering it), error (a print error, or an HMS code marked fatal or serious, while still
+  printing), stalled (no layer, percent or minute left moved for 15 minutes; 45 before the first layer), offline (no
+  word for 5 minutes), camera (no fresh picture for 10 minutes, looked at every 5), finished and failed. Each is told
+  once: what was told is kept with the job (`told` in `jobs.json`) and each event's id is its job's and milestone's,
+  so a report repeated or a restart tells nothing twice, and what happened while the extension was down is told when
+  it's back. `print` answers with the `watch` to set on them: one expectation lasts the print, and steady printing
+  wakes nothing.
 - `printers.heartbeat` comes from the ticker that steps the printers, every 5 minutes and at once
   when `failing` changes: what's wrong now (a printer's session down a minute for a reason other
   than nothing answering, work on a printer's reports that threw, finding moved printers), or null.

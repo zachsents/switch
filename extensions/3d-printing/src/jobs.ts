@@ -42,6 +42,8 @@ const job = Schema.Struct({
   pausedAt: Schema.optionalKey(Schema.Finite),
   /** The space of the work that sent it (its Live Activity shows there). */
   space: Schema.optionalKey(Schema.String),
+  /** The milestones told of it (milestones.ts); absent for one from before they were kept. */
+  told: Schema.optionalKey(Schema.Array(Schema.String)),
   timelapse,
 })
 export type Job = typeof job.Type

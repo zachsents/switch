@@ -34,12 +34,14 @@
 // watch on a task that's dropped: it won't end any other way.
 import type { Database } from "bun:sqlite"
 import {
+  Attachment,
   Brain,
   defineCommand,
   defineEvent,
   defineRead,
   dependsOf,
   EventId,
+  hashOf,
   HOME,
   on,
   passed,
@@ -53,6 +55,7 @@ import {
 } from "@switch/brain"
 import type { Found, Projection } from "@switch/brain"
 import { waitingEvent } from "@switch/agent"
+import type { Image } from "@switch/agent"
 import { Effect, Option, Schema, Stream } from "effect"
 
 import { fieldsOf, items, ReviseItem } from "./items.ts"
@@ -492,6 +495,30 @@ const AFTER_WATCH = 2 * MINUTE
 const AFTER_DEADLINE = 10 * MINUTE
 /** Judged anyway this long after its time, even with a turn still running in its work. */
 const JUDGE_ANYWAY = 30 * MINUTE
+/** The most files a wake carries: the newest rows' first. */
+const FILES_MAX = 4
+const decodeFile = Schema.decodeUnknownOption(Attachment)
+
+/** The files the rows' events carry (`attachments` in the payload): a print's camera frames. */
+export const filesOf = (found: Found): Attachment[] =>
+  found.rows
+    .flatMap((row): readonly unknown[] => {
+      const files = field(row.payload, "attachments")
+      return Array.isArray(files) ? files : []
+    })
+    .flatMap((f) => {
+      const blob = hashOf(text(field(f, "blob")) ?? "")
+      return Option.toArray(
+        decodeFile({
+          blob,
+          name: field(f, "name"),
+          type: field(f, "type"),
+          size: field(f, "size"),
+        }),
+      )
+    })
+    .slice(0, FILES_MAX)
+
 const clip = (s: string, n: number) => {
   const flat = s.replaceAll(/\s+/gu, " ").trim()
   return flat.length > n ? `${flat.slice(0, n)}…` : flat
@@ -537,6 +564,10 @@ export interface ExpectConfig {
   /** How long a kick may take, and the watches stand still, in ms: `KICK_MS` and `STILL_MS`. */
   readonly kickMs?: number
   readonly stillMs?: number
+  /** Files as a turn takes them: the lines it reads them by, and the images it sees. */
+  readonly attached?: (
+    files: readonly Attachment[],
+  ) => Effect.Effect<{ readonly note: string; readonly images: readonly Image[] }>
 }
 
 /** Watches, deadlines and judging, and retiring what dropped work made. */
@@ -590,13 +621,24 @@ export const expectationWorker = (config: ExpectConfig) =>
       payload: unknown,
       x: Expectation,
       say: string,
+      files: readonly Attachment[] = [],
     ) =>
       Effect.gen(function* waking() {
         const thread = workOfIn(config, x)
+        const { note, images } =
+          files.length === 0 || config.attached === undefined
+            ? { note: "", images: [] }
+            : yield* config.attached(files)
         yield* Effect.orDie(
           brain.ingest([
             { id: EventId.make(key), type, source: "autonomy", payload },
-            waitingEvent(`${key}:wake`, { thread, text: "", note: say, from: "steer" }),
+            waitingEvent(`${key}:wake`, {
+              thread,
+              text: "",
+              note: note === "" ? say : `${say}\n\n${note}`,
+              from: "steer",
+              ...(images.length > 0 && { images }),
+            }),
           ]),
         )
         yield* kick(thread)
@@ -622,6 +664,7 @@ export const expectationWorker = (config: ExpectConfig) =>
       judgeAt: number,
       say: string,
       rows: readonly string[] = [],
+      files: readonly Attachment[] = [],
     ) =>
       Effect.gen(function* waking() {
         // Each wake its own: a watch that wakes again for new rows counts them.
@@ -632,6 +675,7 @@ export const expectationWorker = (config: ExpectConfig) =>
           { id: x.id, found, judgeAt, ...(rows.length > 0 && { rows }) },
           x,
           say,
+          files,
         )
       })
 
@@ -757,9 +801,14 @@ export const expectationWorker = (config: ExpectConfig) =>
       const after = standing(x)
         ? `Watch ${x.id} stays open${scriptsOf(x).length === 0 ? "" : " while its script runs"}: each new event it matches wakes you again${x.check === null ? "" : ", until its check holds"}. Drop it (expect, drop) once nothing more is coming.`
         : `Watch ${x.id} is met once this turn is over: for more of it, set another.`
-      return woke(x, brief(fresh), Date.now() + AFTER_WATCH, `${what}. Now: ${x.what}\n${after}`, [
-        ...new Set([...x.wokeRows, ...keys]),
-      ])
+      return woke(
+        x,
+        brief(fresh),
+        Date.now() + AFTER_WATCH,
+        `${what}. Now: ${x.what}\n${after}`,
+        [...new Set([...x.wokeRows, ...keys])],
+        filesOf(fresh),
+      )
     }
 
     // Where the passes have read each watch on the log through. One reads what landed since, never

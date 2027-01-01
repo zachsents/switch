@@ -247,6 +247,52 @@ export const WatchCaught = defineEvent(
   }),
 )
 
+export const MILESTONES = [
+  "started",
+  "first_layer",
+  "paused",
+  "error",
+  "stalled",
+  "offline",
+  "camera",
+  "finished",
+  "failed",
+] as const
+/**
+ * A print's milestone (milestones.ts), for the work that watches it: started; first_layer, its first
+ * layers down, with fresh camera frames to judge them by; paused; error (a serious one, still
+ * printing); stalled (no progress); offline (no word from its printer 5 minutes); camera (no picture);
+ * finished; failed (failed, cancelled or stopped, as `reason` says). Each once per job, and a pause,
+ * outage or stalled layer once each. `attachments` are frames from as it was told, which a wake shows
+ * its turn; `camera` why there are none.
+ */
+export const Milestone = defineEvent(
+  "printers.milestone",
+  1,
+  Schema.Struct({
+    ...who,
+    what: Schema.Literals(MILESTONES),
+    file: Schema.String,
+    job: Schema.String,
+    reason: Schema.optionalKey(Schema.String),
+    layer: Schema.Finite,
+    layers: Schema.Finite,
+    percent: Schema.Finite,
+    endsAt: Schema.NullOr(Schema.Finite),
+    camera: Schema.optionalKey(Schema.String),
+    attachments: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          blob: Schema.String,
+          name: Schema.String,
+          type: Schema.String,
+          size: Schema.Finite,
+        }),
+      ),
+    ),
+  }),
+)
+
 export const EVENTS = [
   StateChanged,
   PrinterRenamed,
@@ -267,5 +313,6 @@ export const EVENTS = [
   CameraUnreachableEnded,
   Vitals,
   WatchCaught,
+  Milestone,
   Heartbeat,
 ]
