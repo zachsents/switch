@@ -832,6 +832,7 @@ nonisolated enum Jot {
     let title: String
     let strong: Bool
     let press: Bool
+    let packed: Bool
     let groups: [PickGroup]
     let busy: Bool
     let error: String
@@ -843,6 +844,7 @@ nonisolated enum Jot {
       title = try f("title", "")
       strong = try f("strong", false)
       press = try f("press", false)
+      packed = try f("packed", false)
       groups = try f("groups")
       busy = try f("busy", false)
       error = try f("error", "")

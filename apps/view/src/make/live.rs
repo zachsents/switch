@@ -317,6 +317,7 @@ impl Cx<'_> {
             title: self.said(n, "title", i),
             strong: self.on(n, "strong", i),
             press,
+            packed: false,
             groups: groups.into_iter().map(|(g, _)| g).collect(),
             busy: self.ui.pending(&id),
             error: self.ui.error(&id).to_string(),
@@ -924,6 +925,22 @@ mod tests {
         assert_eq!((v.kids.len(), v.kids[0].kids.len(), v.kids[0].style.grow), (2, 0, 0.));
         assert_eq!(Made::of("feed every:1000\n").faults().len(), 1);
         assert!(Made::with("feed src:@src\n", json!({ "src": "" })).faults().is_empty());
+    }
+
+    #[test]
+    fn cells_under_a_picture_pack_as_along_its_foot() {
+        let jot = "status @line\nfeed tool:camera args:@camera ratio:@ratio when:@on\nwrap @cells\n  pick ^label\n";
+        let data = json!({ "line": { "label": "One" }, "camera": { "printer": "one" }, "ratio": 1.5, "on": true, "cells": [{ "label": "PLA" }, { "label": "PETG" }] });
+        for (mut m, gap, x) in [(Made::phone(jot, data.clone()), 4., 10.), (Made::with(jot, data.clone()), 0., 0.)] {
+            let cells = m.at("n3");
+            assert_eq!((&cells.part, cells.style.pad), (&Part::Flow { dir: Dir::Across, gap, line_gap: 0., align: Align::Center, justify: Justify::Start, wrap: true }, [0., x, 0., x]));
+            assert!(cells.kids.iter().all(|k| pick(k).packed && k.style.keep));
+            let feed = m.at("n2");
+            assert!(feed.kids.is_empty() && matches!(&feed.part, Part::Feed(f) if f.ratio == 1.5), "{feed:?}");
+        }
+        // Off, there's no picture and no room for one.
+        let mut m = Made::with(jot, json!({ "line": { "label": "One" }, "on": false, "cells": [{ "label": "PLA" }] }));
+        assert!(!m.there("n2"));
     }
 
     #[test]

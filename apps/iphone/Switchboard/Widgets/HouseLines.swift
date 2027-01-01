@@ -308,6 +308,8 @@ struct PickKey: View {
   let error: String?
   /// A key to press has its words in its middle and stands clear of its line's edges.
   var centered = false
+  /// One of many along lines: compact, so they take no more room than they need.
+  var packed = false
   @Binding var open: Bool
   /// Set was pressed, with what's chosen in each group.
   let set: ([String: String]) -> Void
@@ -329,7 +331,7 @@ struct PickKey: View {
   }
 
   private var key: some View {
-    let compact = plate == .under
+    let compact = packed || plate == .under
     let clear: CGFloat = compact ? (press ? 4 : 0) : centered && press ? 4 : 0
     return HStack(spacing: 6) {
       if centered && press { Spacer(minLength: 0) }

@@ -56,6 +56,12 @@ test("a camera, a model or another widget is said in its place, and what's over 
   const over = heldOf(`feed tool:camera args:{printer:"p1"}\n  text "Done 12:28"\n`)
   expect(over).toContain("Done 12:28")
   expect(over).not.toContain("camera")
+  const beside = heldOf(
+    `status "Alpha" detail:"Done 12:28"\nfeed tool:camera args:{printer:"p1"}\n`,
+  )
+  expect(beside).toContain("Done 12:28")
+  expect(beside).not.toContain("live picture")
+  expect(heldOf(`feed tool:camera args:{printer:"p1"}\n`)).toContain("A live picture")
 })
 
 test("on paper every tab is open, under its name", () => {

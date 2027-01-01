@@ -568,6 +568,9 @@ pub struct Pick {
     /// An action, not a reading: drawn as a key. With no groups, a press is the `Commit`.
     #[serde(skip_serializing_if = "no")]
     pub press: bool,
+    /// One of many packed along lines: a phone draws it no taller than a picture's band has it.
+    #[serde(skip_serializing_if = "no")]
+    pub packed: bool,
     pub groups: Vec<PickGroup>,
     #[serde(skip_serializing_if = "no")]
     pub busy: bool,
