@@ -37,7 +37,7 @@ final class Outbox {
     /// What its bubble shows: a message posted from a box has one (its space).
     var view: JSON?
 
-    /// How the app ran, told by itself (Perf.swift): tens of KB that nobody waits for.
+    /// How the app ran, told by itself (Perf.swift), as builds before Reports.swift kept it here.
     var isReport: Bool { kind == .emit && name == "client.perf" }
   }
 
@@ -82,6 +82,10 @@ final class Outbox {
 
   @ObservationIgnored private var doc: Doc
   @ObservationIgnored private var sending: Set<String> = []
+  /// Which try at sending a report (Reports.swift) is under way, and whether there may be another since.
+  @ObservationIgnored private var reporting: Int?
+  @ObservationIgnored private var tries = 0
+  @ObservationIgnored private var another = false
   @ObservationIgnored private var timers: [String: Task<Void, Never>] = [:]
   /// Who waits for a kept call's answer, while the app runs, and the answer as it came.
   @ObservationIgnored private var answering: [String: (Result<JSON, Sync.Rejected>) -> Void] = [:]
@@ -242,6 +246,7 @@ final class Outbox {
   func use(_ sync: Sync?) {
     self.sync = sync
     sending = []
+    reporting = nil
     for t in timers.values { t.cancel() }
     timers = [:]
     let was = core
@@ -251,6 +256,7 @@ final class Outbox {
       here.entries += old.entries.filter { e in !here.entries.contains { $0.id == e.id } }
       here.drafts.merge(old.drafts) { kept, _ in kept }
     }
+    if core != Self.unpaired { Reports.shared.claim(core) }
     save()
     flush()
   }
@@ -321,7 +327,7 @@ final class Outbox {
     guard let sync else { return }
     let now = Date().timeIntervalSince1970 * 1000
     for e in here.entries where !sending.contains(e.id) && e.rejected == nil {
-      if e.isReport, !idle || !sending.isEmpty { continue }
+      if e.isReport, !idle || !sending.isEmpty || reporting != nil { continue }
       if let due = e.due, due > now {
         timers[e.id]?.cancel()
         timers[e.id] = Task { [weak self] in
@@ -351,6 +357,44 @@ final class Outbox {
           }
         }
       }
+    }
+    sendReport()
+  }
+
+  /// Keeps a report of the app's own (`client.perf`), to go when nothing else does.
+  func report(_ payload: JSON, id: String) {
+    Reports.shared.add(.init(id: id, core: core, payload: payload)) { Task { @MainActor in Outbox.shared.flush() } }
+  }
+
+  /// The next report goes, if nothing else is going. What's given meanwhile never waits for it.
+  private func sendReport() {
+    guard let sync, idle, sending.isEmpty else { return }
+    guard reporting == nil else { return another = true }
+    tries += 1
+    let (mine, core) = (tries, core)
+    (reporting, another) = (mine, false)
+    Task {
+      let report = await Reports.shared.next(core)
+      guard reporting == mine else { return }
+      // Something else began to go meanwhile: once it's gone.
+      guard let report, idle, sending.isEmpty else {
+        reporting = nil
+        if report == nil, another { sendReport() }
+        return
+      }
+      do {
+        try await sync.emit("client.perf", report.payload, id: report.id)
+      } catch is Sync.Rejected {
+        // The core read it and said no: let go like one it took.
+      } catch {
+        guard reporting == mine else { return }
+        reporting = nil
+        return retry(report.id)
+      }
+      Reports.shared.drop(report.id)
+      guard reporting == mine else { return }
+      reporting = nil
+      flush()
     }
   }
 
