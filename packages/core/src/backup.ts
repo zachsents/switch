@@ -1,9 +1,9 @@
 // Backups of every store, by the live release's backup.sh (scripts/backup.sh says what and where):
 // nightly, and after each deploy's swap with the brain as it was before the migration (POST
 // /backup, from ship.sh). The core runs them so they have its disk access. One that fails is a
-// surprise for the agent, never the user's chat; the next that works resolves it. No deploy waits
-// for one: it may outlive the core that started it, and a nightly one lost with its core is asked
-// for again by the next.
+// surprise for the agent, never the user's chat; the next that works (one skipped doesn't count)
+// resolves it. No deploy waits for one: it may outlive the core that started it, and a nightly one
+// lost with its core is asked for again by the next.
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Sessions } from "@switch/agent"
@@ -34,8 +34,19 @@ const windowsBackup = (args: readonly string[]) => {
  * is a bare 1, which said nothing (Dec 19: "A backup failed: exit 1", a pull holding the lock).
  */
 const LOCK_WAITED = 75
+/**
+ * How a run backup.sh skipped ends. Read as one that worked, it closed what the last had raised,
+ * which the next raised again (Dec 31: one stale second copy, three surprises).
+ */
+const SKIPPED = 79
 /** When the nightly one runs, by this machine's clock. */
 const NIGHTLY = Temporal.PlainTime.from("03:30")
+
+/**
+ * A failure's key: what it says, its numbers aside. The hours since a pull or the room left move on
+ * each run, and are the same failure.
+ */
+const keyOf = (why: string) => `${SURPRISE}${why.replaceAll(/\d+(?:\.\d+)?/gu, "#")}`
 
 /** The backup failures still open. */
 const openRead = defineRead("core/backup/open", (db) =>
@@ -106,9 +117,12 @@ const run = ({ label, brain = null, since }: Asked) =>
       await words.delete()
       return { code, said: said.trim().split("\n").at(-1) ?? "" }
     })
+    if (result.code === SKIPPED) {
+      return
+    }
+    const brainService = yield* Brain
+    const open = yield* brainService.read(openRead)
     if (result.code === 0) {
-      const brainService = yield* Brain
-      const open = yield* brainService.read(openRead)
       for (const s of open) {
         yield* resolveSurprise(s.id)
       }
@@ -119,7 +133,14 @@ const run = ({ label, brain = null, since }: Asked) =>
       why =
         "backup.lock stayed held for an hour (another backup, a deploy or a pull), so this one didn't run"
     }
-    yield* troubled({ id: `${SURPRISE}${why}`, space: HOME, text: `A backup failed: ${why}` })
+    const id = keyOf(why)
+    yield* troubled({ id, space: HOME, text: `A backup failed: ${why}` })
+    // The same failure, open under a key that still had its numbers.
+    for (const s of open) {
+      if (s.id !== id && keyOf(s.id.slice(SURPRISE.length)) === id) {
+        yield* resolveSurprise(s.id)
+      }
+    }
   }).pipe(Effect.ignore({ log: "Warn", message: "A backup couldn't run" }))
 
 /** One at a time in this core; backup.lock keeps others off too. */

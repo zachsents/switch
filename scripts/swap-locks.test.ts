@@ -473,9 +473,9 @@ linux(
     }
     const gone = w.at("backups", "gone.db")
     finished(60)
-    expect(await w.backup([NEW, gone]).ended()).toEqual({ how: 0, why: "" })
+    expect(await w.backup([NEW, gone]).ended()).toEqual({ how: 79, why: "" })
     const since = { SWITCH_BACKUP_SINCE: String(now - 120), SWITCH_BACKUP_MIB: "64" }
-    expect(await w.backup(["nightly"], since).ended()).toEqual({ how: 0, why: "" })
+    expect(await w.backup(["nightly"], since).ended()).toEqual({ how: 79, why: "" })
     expect(w.log().match(/skipped, the last snapshot is 1 min old/gu)).toHaveLength(2)
     expect(w.snapshots()).toEqual([])
     finished(7200)

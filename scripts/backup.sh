@@ -26,6 +26,7 @@
 # one, and the rest runs beside it. The core's restart leaves one with a scope of its own running
 # (backup.ts), and cuts any other off, for the next to carry on from what it copied.
 # $SWITCH_BACKUP_SINCE (epoch s): skipped when a snapshot finished since, while this one waited.
+# One skipped ends with 79: it looked at nothing, so the core neither raises nor resolves by it.
 # The last line of a failure says what's wrong; the core raises it to the agent.
 #   backup.sh serve             a pull by the second copy (scripts/backup-pull.sh), over ssh
 # scripts/restore.sh puts a snapshot back.
@@ -136,7 +137,7 @@ fi
 last=$(cat "$S/backup-last" 2>/dev/null || echo 0)
 if [ -n "$since" ] && [ "$last" -gt "$since" ]; then
   say "$label: skipped, the last snapshot is $((($(date +%s) - last) / 60)) min old"
-  exit 0
+  exit 79
 fi
 [ -f "$brain" ] || [ -f "$brain.zst" ] || fail "No brain at $brain"
 # A run killed outright leaves its work folder, a deploy's brain held by a link beside it and the

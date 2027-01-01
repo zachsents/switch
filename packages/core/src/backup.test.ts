@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Sessions } from "@switch/agent"
-import { openSurprises } from "@switch/autonomy"
+import { openSurprises, raise } from "@switch/autonomy"
 import { Brain, defineRead } from "@switch/brain"
 import { Effect, Layer } from "effect"
 
@@ -121,3 +121,63 @@ test("a core whose last nightly was done, or that never had one, waits for the n
   expect(await starts(due() + 60)).toEqual({ asked: null, raised: [] })
   expect(await starts(null)).toEqual({ asked: null, raised: [] })
 })
+
+const openRead = defineRead("test/backup/open", (db) =>
+  openSurprises(db).map((s) => ({ id: s.id, text: s.text, times: s.times })),
+)
+
+/** What's open once a core's nightly, ending in `script`, has been read; `before` raised first. */
+const after = async (dir: string, script: string, before: string | null = null) => {
+  const ended = path.join(dir, "ended")
+  rmSync(ended, { force: true })
+  writeFileSync(
+    path.join(dir, "current", "backup.sh"),
+    `trap 'echo >"$SWITCH_DIR/ended"' EXIT\n${script}\n`,
+  )
+  const config = Layer.succeed(CoreConfig, configIn(dir))
+  const brain = Brain.layer({
+    path: configIn(dir).brain,
+    events: brainParts.flatMap((p) => p.events),
+    projections: brainParts.flatMap((p) => p.projections),
+    commands: brainParts.flatMap((p) => p.commands),
+  })
+  return await Effect.runPromise(
+    Effect.gen(function* running() {
+      if (before !== null) {
+        yield* raise({ id: before, kind: "stopped", text: before })
+      }
+      return yield* Effect.gen(function* reading() {
+        for (let tries = 0; tries < 200 && !existsSync(ended); tries += 1) {
+          yield* Effect.sleep("50 millis")
+        }
+        // Its end read by the core.
+        yield* Effect.sleep("500 millis")
+        return yield* (yield* Brain).read(openRead)
+      }).pipe(Effect.provide(backupWorker))
+    }).pipe(Effect.provide(Layer.mergeAll(brain, config, sessions))),
+  )
+}
+
+const stale = (hours: number) => `The second copy hasn't pulled in ${String(hours)} hours`
+
+test("one outage is one surprise, whatever its hours, open until a backup works", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "backup-key-"))
+  try {
+    mkdirSync(path.join(dir, "current"))
+    writeFileSync(path.join(dir, "backup-last"), `${String(due() - 60)}\n`)
+    const fails = (hours: number) => `echo "${stale(hours)}" >&2; exit 1`
+    const open = (hours: number, times: number) => [
+      {
+        id: "backup:The second copy hasn't pulled in # hours",
+        text: `A backup failed: ${stale(hours)}`,
+        times,
+      },
+    ]
+    expect(await after(dir, fails(63), `backup:${stale(56)}`)).toEqual(open(63, 1))
+    expect(await after(dir, "exit 79")).toEqual(open(63, 1))
+    expect(await after(dir, fails(65))).toEqual(open(65, 2))
+    expect(await after(dir, "exit 0")).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
