@@ -82,7 +82,8 @@ struct PortalPreview: View {
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Screen")
-      .background { Arrived { up = true } }
+      // Closed on its way up, a sheet still comes all the way before it goes: nothing to load then.
+      .background { Arrived { if phone.asking == item.id { up = true } } }
       .fullScreenCover(isPresented: $open) {
         PortalScreen(phone: phone, id: item.id) { open = false }
       }
@@ -90,8 +91,7 @@ struct PortalPreview: View {
   }
 }
 
-/// Says what it's in is all the way on screen: a sheet done coming up. One closed on its way up
-/// never says it.
+/// Says what it's in is all the way on screen: a sheet done coming up.
 private struct Arrived: UIViewControllerRepresentable {
   let done: () -> Void
 
