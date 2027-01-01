@@ -15,17 +15,30 @@ export interface Call {
   readonly args: readonly string[]
   stdin: string
   killed: boolean
+  /** It has exited. */
+  closed: boolean
 }
 
-/** A fake ffmpeg: the calls made to it, and `act` for what it does. */
-export const fakeSpawner = (act: (a: Act) => void) => {
+/**
+ * A fake ffmpeg: the calls made to it, and `act` for what it does. It exits on the signal `dies` says:
+ * an ffmpeg waiting on a silent camera ignores SIGTERM.
+ */
+export const fakeSpawner = (act: (a: Act) => void, dies: "SIGTERM" | "SIGKILL" = "SIGTERM") => {
   const calls: Call[] = []
   const spawner: Spawner = (cmd, args) => {
-    const call: Call = { cmd, args, stdin: "", killed: false }
+    const call: Call = { cmd, args, stdin: "", killed: false, closed: false }
     calls.push(call)
     const outs: Listener<Buffer>[] = []
     const errs: Listener<Buffer>[] = []
     const closes: Listener<number | null>[] = []
+    const close = (code: number | null) => {
+      if (!call.closed) {
+        call.closed = true
+        for (const f of closes) {
+          f(code)
+        }
+      }
+    }
     const child: Child = {
       input: (text) => {
         call.stdin = text
@@ -41,11 +54,7 @@ export const fakeSpawner = (act: (a: Act) => void) => {
                 f(chunk)
               }
             },
-            close: (code) => {
-              for (const f of closes) {
-                f(code)
-              }
-            },
+            close,
           })
         })
       },
@@ -61,8 +70,13 @@ export const fakeSpawner = (act: (a: Act) => void) => {
       onError: () => {
         /* empty */
       },
-      kill: () => {
+      kill: (signal) => {
         call.killed = true
+        if (signal === dies || signal === "SIGKILL") {
+          queueMicrotask(() => {
+            close(null)
+          })
+        }
       },
     }
     return child

@@ -31,7 +31,7 @@ describe("camera", () => {
       out(header(1280, 720))
       close(0)
     })
-    const camera = new Camera("h2c", makeRtspsEye({ spawner, everyMs: 5, read: () => conn }), "H2C")
+    const camera = new Camera("h2c", makeRtspsEye({ spawner, read: () => conn }), "H2C")
     expect(camera.shape).toBe(1680 / 1080)
     await camera.frame()
     camera.stop()
@@ -39,27 +39,56 @@ describe("camera", () => {
     expect(new Camera("p1s", tlsEye, "P1S").shape).toBe(16 / 9)
   })
 
-  test("an RTSPS camera gives a new live frame per pull, then stops pulling when let go", async () => {
-    let n = 0
-    const { spawner, calls } = fakeSpawner(({ out, close }) => {
-      n += 1
-      out(jpegN(n))
-      close(0)
+  test("an RTSPS camera gives every frame from one session, which ends when let go", async () => {
+    let more: (() => void) | undefined
+    const { spawner, calls } = fakeSpawner(({ out }) => {
+      out(jpegN(1))
+      more = () => {
+        out(jpegN(2))
+      }
     })
-    const camera = new Camera("h2c", makeRtspsEye({ spawner, everyMs: 5, read: () => conn }))
+    const camera = new Camera("h2c", makeRtspsEye({ spawner, read: () => conn }))
     const first = await camera.frame()
     expect(first?.source).toBe("live")
     expect(first?.jpeg[2]).toBe(1)
-    await Bun.sleep(40)
+    more?.()
     const later = await camera.frame()
     expect(later?.source).toBe("live")
-    expect(later?.jpeg[2] ?? 0).toBeGreaterThan(1)
-    expect(later?.at ?? 0).toBeGreaterThanOrEqual(first?.at ?? 0)
+    expect(later?.jpeg[2]).toBe(2)
+    expect(calls).toHaveLength(1)
     camera.stop()
     expect(camera.latest?.source).toBe("kept")
-    const pulls = calls.length
-    await Bun.sleep(30)
-    expect(calls.length).toBe(pulls)
+    await Bun.sleep(0)
+    expect(calls[0]?.closed).toBe(true)
+  })
+
+  test("a new session waits until the last one's ffmpeg has exited, though it ignores SIGTERM", async () => {
+    const { spawner, calls } = fakeSpawner(({ out }) => {
+      out(jpegN(1))
+    }, "SIGKILL")
+    const open: number[] = []
+    const counted: typeof spawner = (cmd, args) => {
+      open.push(calls.filter((c) => !c.closed).length)
+      return spawner(cmd, args)
+    }
+    const camera = new Camera("h2c", makeRtspsEye({ spawner: counted, read: () => conn }))
+    await camera.frame()
+    camera.stop()
+    const again = await camera.frame()
+    expect(again?.source).toBe("live")
+    camera.stop()
+    expect(open).toEqual([0, 0])
+  })
+
+  test("a camera that goes silent ends the session, and says so once it has", async () => {
+    const { spawner, calls } = fakeSpawner(({ out }) => {
+      out(jpegN(1))
+    }, "SIGKILL")
+    const ended = Promise.withResolvers<string>()
+    const eye = makeRtspsEye({ spawner, silentMs: 20, read: () => conn })
+    eye("h2c", new AbortController().signal, () => {}, ended.resolve)
+    expect(await ended.promise).toBe("Camera timed out")
+    expect(calls[0]?.closed).toBe(true)
   })
 
   test("a failing RTSPS camera shows no frame and says why, without the code", async () => {
@@ -76,20 +105,18 @@ describe("camera", () => {
   })
 
   test("after a failure, a kept frame is never passed off as live", async () => {
-    let fail = false
+    let fail: (() => void) | undefined
     const { spawner } = fakeSpawner(({ out, close }) => {
-      if (fail) {
-        close(1)
-        return
-      }
       out(jpegN(7))
-      close(0)
+      fail = () => {
+        close(1)
+      }
     })
-    const camera = new Camera("h2c", makeRtspsEye({ spawner, everyMs: 5, read: () => conn }))
+    const camera = new Camera("h2c", makeRtspsEye({ spawner, read: () => conn }))
     const first = await camera.frame()
     expect(first?.source).toBe("live")
-    fail = true
-    await Bun.sleep(30)
+    fail?.()
+    await Bun.sleep(0)
     expect(camera.latest?.source).toBe("kept")
     camera.stop()
   })

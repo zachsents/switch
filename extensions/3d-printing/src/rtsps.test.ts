@@ -5,21 +5,36 @@ import path from "node:path"
 import tls from "node:tls"
 
 import type { Connection } from "./config.ts"
-import { concatList, pullArgs, pullFrame, problemOf, RTSPS_MODELS, scrub } from "./rtsps.ts"
+import { concatList, problemOf, RTSPS_MODELS, scrub, streamArgs, streamFrames } from "./rtsps.ts"
 import { fakeSpawner } from "./testing.ts"
 
 const CODE = "a1b2C3d4"
 const conn: Connection = { host: "192.0.2.10", serial: "31B8AP000000000", accessCode: CODE }
 const JPEG = Buffer.from([0xff, 0xd8, 1, 2, 3, 0xff, 0xd9])
 
-/** The message a pull failed with, "" if it didn't. */
-const failure = async (pulling: Promise<Buffer>) => {
+const open = () => new AbortController().signal
+
+/** What a session gave until it ended, and why it did. */
+const session = async (
+  options: Parameters<typeof streamFrames>[3],
+  signal = open(),
+  to: Connection = conn,
+) => {
+  const frames: Buffer[] = []
+  let why = ""
   try {
-    await pulling
-    return ""
+    await streamFrames(
+      to,
+      signal,
+      (jpeg) => {
+        frames.push(jpeg)
+      },
+      options,
+    )
   } catch (error) {
-    return error instanceof Error ? error.message : String(error)
+    why = error instanceof Error ? error.message : String(error)
   }
+  return { frames, why }
 }
 
 describe("rtsps", () => {
@@ -32,8 +47,8 @@ describe("rtsps", () => {
   })
 
   test("the access code is in the stdin list, never in the arguments", () => {
-    expect(pullArgs().join(" ")).not.toContain(CODE)
-    expect(pullArgs()).toContain("pipe:0")
+    expect(streamArgs().join(" ")).not.toContain(CODE)
+    expect(streamArgs()).toContain("pipe:0")
     const list = concatList(conn)
     expect(list).toContain(`file 'rtsps://bblp:${CODE}@192.0.2.10:322/streaming/live/1'`)
     expect(list).toContain("option rtsp_transport tcp")
@@ -63,57 +78,52 @@ describe("rtsps", () => {
     expect(problemOf("", CODE, "No picture")).toBe("No picture")
   })
 
-  test("a pull gives the JPEG ffmpeg wrote", async () => {
+  test("a session gives each JPEG ffmpeg writes, however it's cut up", async () => {
     const { spawner, calls } = fakeSpawner(({ out, close }) => {
       out(JPEG.subarray(0, 3))
-      out(JPEG.subarray(3))
+      out(Buffer.concat([JPEG.subarray(3), JPEG, JPEG.subarray(0, 6)]))
+      out(JPEG.subarray(6))
       close(0)
     })
-    const jpeg = await pullFrame(conn, new AbortController().signal, { spawner, ffmpeg: "ffmpeg" })
-    expect(jpeg.equals(JPEG)).toBe(true)
+    const got = await session({ spawner, ffmpeg: "ffmpeg" })
+    expect(got.frames).toEqual([JPEG, JPEG, JPEG])
+    expect(got.why).toBe("Camera closed")
     expect(calls[0]?.args.join(" ")).not.toContain(CODE)
     expect(calls[0]?.stdin).toContain(CODE)
   })
 
-  test("a failed pull rejects with a scrubbed reason", async () => {
+  test("a failed session ends with a scrubbed reason", async () => {
     const { spawner } = fakeSpawner(({ err, close }) => {
       err(Buffer.from(`Impossible to open 'rtsps://bblp:${CODE}@h:322/x': Connection refused\n`))
       close(1)
     })
-    const error = await pullFrame(conn, new AbortController().signal, { spawner }).catch(
-      (error_: unknown) => error_,
-    )
-    expect(error).toBeInstanceOf(Error)
-    expect(String(error)).not.toContain(CODE)
-    expect(String(error)).toContain("LAN Only Liveview")
+    const got = await session({ spawner })
+    expect(got.why).not.toContain(CODE)
+    expect(got.why).toContain("LAN Only Liveview")
   })
 
   test("output that isn't a JPEG is no frame", async () => {
-    const { spawner } = fakeSpawner(({ out, close }) => {
-      out(Buffer.from("nope"))
-      close(0)
+    const { spawner } = fakeSpawner(({ out }) => {
+      out(Buffer.from([1, 2, 0xff, 0xd9]))
     })
-    expect(await failure(pullFrame(conn, new AbortController().signal, { spawner }))).toBe(
-      "Bad camera stream",
-    )
+    expect(await session({ spawner })).toEqual({ frames: [], why: "Bad camera stream" })
   })
 
-  test("a pull that hangs is killed at the timeout", async () => {
-    const { spawner, calls } = fakeSpawner(() => {})
-    expect(
-      await failure(pullFrame(conn, new AbortController().signal, { spawner, timeoutMs: 20 })),
-    ).toBe("Camera timed out")
-    expect(calls[0]?.killed).toBe(true)
+  test("a silent session is over only once ffmpeg has exited, killed when SIGTERM won't do", async () => {
+    const { spawner, calls } = fakeSpawner(() => {}, "SIGKILL")
+    const got = await session({ spawner, silentMs: 20 })
+    expect(got.why).toBe("Camera timed out")
+    expect(calls[0]?.closed).toBe(true)
   })
 
-  test("closing the stream kills the pull", async () => {
+  test("closing the stream ends ffmpeg", async () => {
     const { spawner, calls } = fakeSpawner(() => {})
     const stop = new AbortController()
-    const pulling = pullFrame(conn, stop.signal, { spawner })
+    const ending = session({ spawner }, stop.signal)
     stop.abort()
-    expect(await failure(pulling)).toBe("Camera closed")
-    await Bun.sleep(0)
-    expect(calls[0]?.killed).toBe(true)
+    const got = await ending
+    expect(got.why).toBe("Camera closed")
+    expect(calls[0]?.closed).toBe(true)
   })
 
   // Real ffmpeg against a local TLS server with a self-signed cert: it connects without verifying,
@@ -141,14 +151,9 @@ describe("rtsps", () => {
     const address = server.address()
     const port = typeof address === "object" && address !== null ? address.port : 0
     const local = { host: "127.0.0.1", serial: "x", accessCode: CODE }
-    const error = await pullFrame(local, new AbortController().signal, {
-      port,
-      timeoutMs: 10_000,
-    }).catch((error_: unknown) => error_)
+    const got = await session({ port }, open(), local)
     server.close()
-    expect(error).toBeInstanceOf(Error)
-    expect(String(error)).not.toContain(CODE)
-    expect(error instanceof Error && error.message).toBe("Camera refused the access code")
+    expect(got.why).toBe("Camera refused the access code")
     const all = seen.join("")
     expect(all).toContain("rtsps://127.0.0.1")
     expect(all).not.toContain(CODE)

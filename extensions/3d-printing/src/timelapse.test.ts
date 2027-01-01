@@ -101,12 +101,14 @@ describe("timelapse", () => {
     const rec = kept(old)
     writeFileSync(path.join(state, "timelapses.json"), JSON.stringify({ h2c: rec }))
     let n = 10
-    const { spawner } = fakeSpawner(({ out, close }) => {
-      n += 1
-      out(jpeg(n))
-      close(0)
+    let giving: ReturnType<typeof setInterval> | undefined
+    const { spawner } = fakeSpawner(({ out }) => {
+      giving = setInterval(() => {
+        n += 1
+        out(jpeg(n))
+      }, 5)
     })
-    const camera = new Camera("h2c", makeRtspsEye({ spawner, everyMs: 5, read: () => conn }))
+    const camera = new Camera("h2c", makeRtspsEye({ spawner, read: () => conn }))
     let added = false
     const host: Host = {
       raw: () => (added ? { gcode_state: "RUNNING" } : undefined),
@@ -147,6 +149,7 @@ describe("timelapse", () => {
       process.env.PATH = path0
     }
     camera.stop()
+    clearInterval(giving)
     expect(recorders.recording("h2c")).toBe(false)
   })
 })

@@ -1,6 +1,6 @@
 // A printer's camera. P1 and A1: TLS on port 6000, an 80-byte login, then length-prefixed JPEGs,
 // about one a second, as the `bambu` CLI's grab_frame read it. X1, H2 and P2S: RTSPS on port 322,
-// pulled a frame at a time (rtsps.ts, rtspsEye). The camera serves one client at a time, and this
+// its keyframes as JPEGs (rtsps.ts, rtspsEye). The camera serves one client at a time, and this
 // extension is its only one: one stream is held while someone looks, let go LINGER_MS after they
 // stop, and held throughout while a timelapse records.
 import tls from "node:tls"
@@ -8,7 +8,7 @@ import tls from "node:tls"
 import { readConnection } from "./config.ts"
 import type { Connection } from "./config.ts"
 import { cameraLogin } from "./payloads.ts"
-import { PULL_EVERY_MS, pullFrame, RTSPS_MODELS } from "./rtsps.ts"
+import { RTSPS_MODELS, streamFrames } from "./rtsps.ts"
 import type { Spawner } from "./rtsps.ts"
 
 /** Keep a live stream this long after the last look. */
@@ -109,63 +109,44 @@ export const tlsEye: Eye = (id, signal, onFrame, onEnd) => {
 }
 
 /**
- * The camera of an X1, H2 or P2S (rtsps.ts): one-frame ffmpeg pulls, back to back, at most one a
- * PULL_EVERY_MS, while the stream is open. A pull that fails ends the stream, as a dropped socket
- * does; Camera retries it. Every frame comes from a pull started after the stream opened, so none is
- * older than this look.
+ * The camera of an X1, H2 or P2S (rtsps.ts): one session while the stream is open. It ends once its
+ * ffmpeg has exited, and the next waits for that, so the camera never has two.
  */
-export const makeRtspsEye =
-  (
-    options: {
-      readonly spawner?: Spawner
-      readonly everyMs?: number
-      readonly timeoutMs?: number
-      readonly read?: (id: string) => Connection
-    } = {},
-  ): Eye =>
-  (id, signal, onFrame, onEnd) => {
-    let conn: Connection
-    try {
-      conn = (options.read ?? readConnection)(id)
-    } catch (error) {
-      onEnd(error instanceof Error ? error.message : String(error))
-      return
-    }
-    const every = options.everyMs ?? PULL_EVERY_MS
-    const fail = (error: unknown) => {
-      if (!signal.aborted) {
-        onEnd(error instanceof Error ? error.message : String(error))
-      }
-    }
-    // Each pull schedules the next, so a stream held for hours builds no chain.
-    const pull = async () => {
-      const started = Date.now()
-      let jpeg: Buffer
-      try {
-        jpeg = await pullFrame(conn, signal, {
-          ...(options.spawner ? { spawner: options.spawner } : {}),
-          ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-        })
-      } catch (error) {
-        fail(error)
-        return
-      }
+export const makeRtspsEye = (
+  options: {
+    readonly spawner?: Spawner
+    readonly silentMs?: number
+    readonly read?: (id: string) => Connection
+  } = {},
+): Eye => {
+  /** Each printer's newest session, settled once nothing of it is connected. */
+  const sessions = new Map<string, Promise<void>>()
+  return (id, signal, onFrame, onEnd) => {
+    const session = async (before: Promise<void> | undefined) => {
+      await before
       if (signal.aborted) {
         return
       }
-      onFrame(jpeg)
-      // periodic: a sample, a frame each `every` ms (the camera only answers a pull), while a view or timelapse holds it
-      setTimeout(
-        () => {
-          if (!signal.aborted) {
-            void pull()
-          }
-        },
-        Math.max(0, every - (Date.now() - started)),
-      )
+      try {
+        await streamFrames(
+          (options.read ?? readConnection)(id),
+          signal,
+          (jpeg) => {
+            if (!signal.aborted) {
+              onFrame(jpeg)
+            }
+          },
+          options,
+        )
+      } catch (error) {
+        if (!signal.aborted) {
+          onEnd(error instanceof Error ? error.message : String(error))
+        }
+      }
     }
-    void pull()
+    sessions.set(id, session(sessions.get(id)))
   }
+}
 
 export const rtspsEye: Eye = makeRtspsEye()
 
