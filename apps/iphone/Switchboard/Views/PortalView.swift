@@ -82,13 +82,41 @@ struct PortalPreview: View {
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Screen")
-      .task {
-        await Frames.pass(40)
-        up = true
-      }
+      .background { Shown { up = true } }
       .fullScreenCover(isPresented: $open) {
         PortalScreen(phone: phone, id: item.id) { open = false }
       }
+    }
+  }
+}
+
+/// Says what it's in is all the way on screen: a sheet done coming up. One closed on its way up
+/// never says it.
+private struct Shown: UIViewControllerRepresentable {
+  let done: () -> Void
+
+  func makeUIViewController(context: Context) -> Telling { Telling(done) }
+
+  func updateUIViewController(_ telling: Telling, context: Context) {}
+
+  final class Telling: UIViewController {
+    private let done: () -> Void
+
+    init(_ done: @escaping () -> Void) {
+      self.done = done
+      super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("made in code") }
+
+    override func loadView() {
+      view = UIView()
+      view.isUserInteractionEnabled = false
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      done()
     }
   }
 }
