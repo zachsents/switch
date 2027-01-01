@@ -293,15 +293,27 @@ impl Cx<'_> {
             return None;
         }
         let s = self.sizes();
-        let gap = self.gap(t).unwrap_or(if i.over { if self.phone() { 4. } else { 0. } } else { 6. });
-        if i.over {
-            // A picture's band: cells at their own width.
+        // Cells that say what's picked pack as close off a picture as along one's foot: each has its own room.
+        let cells = kids.iter().all(|k| matches!(k.part, Part::Pick(_)));
+        let close = i.over || cells;
+        let gap = self.gap(t).unwrap_or(if close { if self.phone() { 4. } else { 0. } } else { 6. });
+        if close {
+            // At their own width.
             kids.iter_mut().for_each(|k| k.style.keep = true);
         }
-        let mut v = View::new(self.id(n, i), Part::Flow { dir: Dir::Across, gap, line_gap: if i.over { 0. } else { gap }, align: across(t), justify: along(t), wrap: true });
+        for k in &mut kids {
+            if let Part::Pick(k) = &mut k.part {
+                k.packed = true;
+            }
+        }
+        let mut v = View::new(self.id(n, i), Part::Flow { dir: Dir::Across, gap, line_gap: if close && !t.has("gap") { 0. } else { gap }, align: across(t), justify: along(t), wrap: true });
         v.kids = kids;
         if i.over {
             let x = if self.phone() { 4. } else { 6. };
+            v.style.pad = [0., x, 0., x];
+        } else if i.alone() && cells {
+            // The first one's words start where a line's do: a packed cell has this much at its edges itself.
+            let x = s.inset - if self.phone() { 6. } else { 8. };
             v.style.pad = [0., x, 0., x];
         } else if i.alone() {
             v.style.pad = [s.gap / 2., s.inset, s.gap / 2., s.inset];

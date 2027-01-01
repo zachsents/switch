@@ -183,6 +183,7 @@ fn pick(id: &str, label: &str, swatch: Option<&str>, strong: bool) -> View {
         swatch: swatch.map(str::to_string),
         title: "Slot".into(),
         strong,
+        packed: true,
         groups: vec![
             PickGroup { key: "type".into(), choices: opts(&["PLA", "PETG", "TPU"]), now: "pla".into(), ..PickGroup::default() },
             PickGroup { key: "color".into(), choices: vec![color("000000", "Black"), color("ffffff", "White"), color("1e5ac8", "Blue"), color("d42a1f", "Red")], swatches: true, custom: true, now: "1e5ac8".into(), ..PickGroup::default() },

@@ -132,6 +132,13 @@ const propsOnPage = (n: Node, asked: boolean): Fields => {
   return { ...without(n.props, ASKS), ...(fixed && { disabled: true }) }
 }
 
+/** Elements side by side as a page has them: a live picture is said in its place only where it's all there is. */
+const allOnPage = (all: readonly Node[], under: string, heard: Heard): readonly Node[] => {
+  const shown = all.flatMap((n) => onPage(n, under, heard))
+  const rest = shown.filter((n) => n.type !== "pagenote" || n.props.said !== ONLY_IN_APP.feed)
+  return rest.length > 0 ? rest : shown
+}
+
 /** One element as a page has it, or none; `heard` are the actions the widget's own script listens for. */
 const onPage = (n: Node, under: string, heard: Heard): readonly Node[] => {
   if (unseen(n)) {
@@ -139,19 +146,13 @@ const onPage = (n: Node, under: string, heard: Heard): readonly Node[] => {
   }
   const said = ONLY_IN_APP[n.type]
   if (said !== undefined && (n.type !== "feed" || n.props.tool !== undefined)) {
-    return [
-      standIn(
-        n,
-        said,
-        n.children.flatMap((c) => onPage(c, "col", heard)),
-      ),
-    ]
+    return [standIn(n, said, allOnPage(n.children, "col", heard))]
   }
   const { events, asked, own } = doingOf(n, heard)
   if (asked && !own && onlyAsks(n, under)) {
     return []
   }
-  const children = n.type === "pick" ? [] : n.children.flatMap((c) => onPage(c, n.type, heard))
+  const children = n.type === "pick" ? [] : allOnPage(n.children, n.type, heard)
   const emptied = n.children.length > 0 && children.length === 0
   if (emptied && n.type !== "pick" && !own) {
     return []
@@ -337,7 +338,7 @@ export const jotForPage = (
       data: pictured(model, how.image),
     }
   }
-  const drawn = nodes.flatMap((n) => onPage(n, "", heard))
+  const drawn = allOnPage(nodes, "", heard)
   const shown = how.paper ? drawn.map(onPaper) : drawn
   return {
     version: 1,
