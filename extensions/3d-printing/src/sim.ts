@@ -2,7 +2,8 @@
 // MQTT requests (pushall, pause, resume, stop, ams_filament_setting, project_file, ledctrl,
 // print_speed, gcode_line, xcam_control_set) and answer with
 // the same replies and status pushes. A plate on the simulated card prints in about 30 s; one whose
-// name has "runout" in it runs out of filament halfway.
+// name has "runout" in it runs out of filament halfway; one with "homing" pauses on 0500809C the first
+// time, and once stopped refuses a plate as busy (05004004) until HOMING_BUSY_MS, as an H2C does.
 import { copyFileSync, mkdtempSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -68,6 +69,13 @@ const fresh = (id: string): Raw => ({
       : {},
 })
 
+const HOMING_ERROR = 0x05_00_80_9c
+const BUSY_ERROR = 0x05_00_40_04
+const CANCELED_ERROR = 0x03_00_40_0c
+/** After a homing pause is stopped: when its cancel shows, and until when a plate is refused. */
+const HOMING_CANCEL_MS = 3400
+const HOMING_BUSY_MS = 12_000
+
 type Body = Record<string, unknown>
 
 const isBody = (x: unknown): x is Body => typeof x === "object" && x !== null && !Array.isArray(x)
@@ -78,6 +86,8 @@ class SimPrinter {
   readonly card = new Map<string, CardFile & { readonly local: string }>()
   private session: WireEvents | undefined
   private tick: ReturnType<typeof setInterval> | undefined
+  private homed = false
+  private busyUntil = 0
 
   readonly id: string
 
@@ -156,14 +166,7 @@ class SimPrinter {
         return
       }
       case "stop": {
-        clearInterval(this.tick)
-        this.push({
-          gcode_state: "FAILED",
-          print_error: 50_348_044,
-          mc_remaining_time: 0,
-          nozzle_target_temper: 0,
-          bed_target_temper: 0,
-        })
+        this.stop()
         this.reply(section, body, true)
         return
       }
@@ -206,6 +209,25 @@ class SimPrinter {
         this.reply(section, body, false, "unknown command")
       }
     }
+  }
+
+  /** The job ended, its cancel shown at once; after a homing pause, as an H2C does. */
+  private stop() {
+    clearInterval(this.tick)
+    const homing = this.raw.print_error === HOMING_ERROR
+    if (homing) {
+      this.busyUntil = Date.now() + HOMING_BUSY_MS
+      setTimeout(() => {
+        this.push({ print_error: CANCELED_ERROR })
+      }, HOMING_CANCEL_MS)
+    }
+    this.push({
+      gcode_state: "FAILED",
+      print_error: homing ? 0 : CANCELED_ERROR,
+      mc_remaining_time: 0,
+      nozzle_target_temper: 0,
+      bed_target_temper: 0,
+    })
   }
 
   /** Heater targets (M104, M109, M140) reached at once, and a pull (a long negative E) unloads. */
@@ -263,12 +285,23 @@ class SimPrinter {
       this.reply(section, body, false, "busy")
       return
     }
+    if (Date.now() < this.busyUntil) {
+      this.reply(section, body, false)
+      setTimeout(() => {
+        this.push({ print_error: BUSY_ERROR })
+      }, 1000)
+      setTimeout(() => {
+        this.push({ print_error: CANCELED_ERROR })
+      }, 2200)
+      return
+    }
     if (!this.card.has(name)) {
       this.reply(section, body, false, "no such file")
       return
     }
     this.reply(section, body, true)
     const runsOut = name.includes("runout")
+    const pausesHoming = name.includes("homing") && !this.homed
     const layers = 20
     this.push({
       gcode_state: "PREPARE",
@@ -290,6 +323,11 @@ class SimPrinter {
       const now = String(this.raw.gcode_state)
       if (now === "PREPARE") {
         prepared += 1
+        if (pausesHoming) {
+          this.homed = true
+          this.push({ gcode_state: "PAUSE", stg_cur: 13, print_error: HOMING_ERROR })
+          return
+        }
         this.push({ nozzle_temper: 120 + prepared * 30, bed_temper: 40 + prepared * 8 })
         if (prepared >= 3) {
           this.push({ gcode_state: "RUNNING", stg_cur: 0, nozzle_temper: 220, bed_temper: 65 })

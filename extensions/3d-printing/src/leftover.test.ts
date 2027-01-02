@@ -139,6 +139,11 @@ describe("waiting on a start from a leftover FAILED", () => {
       again: async () => {},
       resume: async () => {},
       recovered: () => {},
+      unrecovered: () => {},
+      until: async () => await Promise.resolve(false),
+      wait: async () => {},
+      note: () => {},
+      file: "figure",
     }
     const start = new Start(hands)
     start.look()

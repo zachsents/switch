@@ -85,8 +85,9 @@ export const JobRecovered = defineEvent(
   }),
 )
 /**
- * A start print answered before it was through (a slow upload) that then failed: the upload, the
- * start command, or the job never showing. `space` is the caller's, if the core said.
+ * A start that failed after print answered (a slow upload: the upload, the start command, or the job
+ * never showing), or one whose pause before anything printed couldn't be recovered. `space` is the
+ * caller's, if the core said.
  */
 export const StartFailed = defineEvent(
   "printers.start_failed",

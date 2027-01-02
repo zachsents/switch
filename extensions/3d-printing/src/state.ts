@@ -25,6 +25,11 @@ export const takesJob = (state: string) => state !== "" && !isActive(state)
 /** Bambu's print_error for a print someone stopped: "The task was canceled." */
 export const CANCELED = "0300400C"
 
+/** The printer turned a start down, by its reply or a fault: no job came of it. */
+export class RefusedError extends Error {
+  override name = "RefusedError"
+}
+
 /** stg_cur: the step a job is on (Bambu Studio's names, in plain words). */
 const STAGES: Record<number, string> = {
   1: "Leveling",

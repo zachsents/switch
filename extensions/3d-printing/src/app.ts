@@ -84,7 +84,15 @@ import {
   Milestone,
   WatchCaught,
 } from "./events.ts"
-import { isActive, plateMarkerOf, slotsOf, takesJson, trayTempOf, viewOf } from "./state.ts"
+import {
+  isActive,
+  plateMarkerOf,
+  RefusedError,
+  slotsOf,
+  takesJson,
+  trayTempOf,
+  viewOf,
+} from "./state.ts"
 import {
   askedOf,
   heaterOf,
@@ -1007,6 +1015,7 @@ export class Printers extends Context.Service<
           clearTimeout(wakes.get(id)?.timer)
           wakes.delete(id)
           holds.delete(id)
+          starts.get(id)?.giveUp()
           starts.delete(id)
           seen.delete(id)
           told.delete(id)
@@ -1218,6 +1227,19 @@ const control = (action: "pause" | "resume" | "stop", description: string) =>
         const { link } = e
         if (!link.online()) {
           return yield* Effect.fail(new Error(`${e.printer.name} is offline`))
+        }
+        const start = printers.starts.get(e.printer.id)
+        if (action === "stop" && start?.recovering === true) {
+          // Its plate would go again: given up, and a start already sent is waited for, to be stopped.
+          const { sent } = start
+          start.giveUp()
+          const on = (r: Raw) => isActive(stateOf(r))
+          if (sent) {
+            yield* attempt(async () => await link.waitFor(on, 15_000))
+          }
+          if (!on(link.raw)) {
+            return printers.view(e)
+          }
         }
         const state = stateOf(link.raw)
         if (!isActive(state)) {
@@ -1713,7 +1735,7 @@ const loadedTook = (raw: Raw, setting: NonNullable<Planned["setting"]>) => {
 const sendChecked = async (link: Link, request: Parameters<Link["send"]>[0]) => {
   const reply = await link.send(request)
   if (reply && !reply.ok) {
-    throw new Error(refusal(reply))
+    throw new RefusedError(refusal(reply))
   }
 }
 
@@ -1747,6 +1769,7 @@ const putLoaded = async (e: Entry, setting: NonNullable<Planned["setting"]>) => 
  * Uploads the plate and starts it with the library's project_file: an H2 or P2S into its internal
  * storage over the :6000 tunnel, started from brtc://emmc/; any other to its card over FTPS (skipped
  * when a same-size copy is there already, as the CLI's upload), started from ftp:///. What was sent is kept, for its job's light.
+ * `ready` is called once it's up, right before the start command: when it throws, no start is sent.
  */
 const sendPlate = async (
   printers: typeof Printers.Service,
@@ -1759,6 +1782,7 @@ const sendPlate = async (
     readonly space: string | null
   },
   progress?: (bytes: number) => void,
+  ready?: () => void,
 ) => {
   const { link } = e
   const route = plateRoute(link.raw, plate.file)
@@ -1773,6 +1797,7 @@ const sendPlate = async (
       await printers.card.upload(e.printer.id, plate.send, plate.file, progress)
     }
   }
+  ready?.()
   printers.sent.set(e.printer.id, {
     file: plate.file,
     at: Date.now(),
@@ -1807,7 +1832,7 @@ const showsJob = async (
       .filter((x) => fault.includes(x.code))
       .map((x) => (x.text === undefined ? x.code : `${x.code} "${x.text}"`))
       .join(", ")
-    throw new Error(
+    throw new RefusedError(
       `${e.printer.name} didn't take the print: right after it was sent it reports ${v.state}, ${said} (print_error ${JSON.stringify(link.raw.print_error ?? 0)}, hms ${JSON.stringify(link.raw.hms ?? [])})`,
     )
   }
@@ -1906,12 +1931,14 @@ const watchStart = (printers: typeof Printers.Service, e: Entry, plate: Plate) =
         30_000,
       )
     },
-    again: async () => {
-      const before = new Set(codesOf(link.raw))
-      await sendPlate(printers, e, plate)
-      if (plate.interval !== null) {
-        await Effect.runPromise(startTimelapse(printers, e, plate.file, plate.interval))
-      }
+    again: async (ready) => {
+      const before = new Set<string>()
+      await sendPlate(printers, e, plate, undefined, () => {
+        ready()
+        for (const code of codesOf(link.raw)) {
+          before.add(code)
+        }
+      })
       if (!(await showsJob(printers, e, before))) {
         throw new Error(
           `${e.printer.name} didn't show the job sent again; it reports ${standing(printers.view(e))}`,
@@ -1940,7 +1967,32 @@ const watchStart = (printers: typeof Printers.Service, e: Entry, plate: Plate) =
           action: r.action,
         }),
       )
+      // Not waited for: the first recording is encoded before this one starts.
+      if (r.action === "restarted" && plate.interval !== null) {
+        void Effect.runPromise(startTimelapse(printers, e, plate.file, plate.interval))
+      }
     },
+    unrecovered: (problem) => {
+      const reason = `${e.printer.name}: ${plate.file} isn't printing: ${problem}`
+      console.error(reason)
+      printers.emit(
+        StartFailed.make({
+          printer: e.printer.id,
+          name: e.printer.name,
+          file: plateStem(plate.file),
+          reason,
+          ...(plate.space === null ? {} : { space: plate.space }),
+        }),
+      )
+    },
+    until: async (test, ms) => await link.waitFor(test, ms),
+    wait: async (ms) => {
+      await Bun.sleep(ms)
+    },
+    note: (words) => {
+      console.error(`${e.printer.id}: ${words}`)
+    },
+    file: plateStem(plate.file),
   }
   printers.starts.get(e.printer.id)?.replace()
   const watch = new Start(hands)
@@ -1971,7 +2023,7 @@ const print = tool(
   "print",
   {
     description:
-      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force; support the part encloses, which may not come out, is a loud warning at the top of the answer with a picture of each spot, never a refusal), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way, or already printing, is refused with where that one is, so one sent again after a cut-off call says whether the first went; FAILED or FINISH from the last job, and its old error codes, never hold a send: it goes, and a printer that refuses or faults on it answers with the printer's own words): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. Then set the answer's `watch` with autonomy_expect (its id, what, when and check as given, your space, and what to do next added to what) and end the turn: it wakes you once the first layers are down, with fresh frames to judge them by, and on a pause, error, stall, lost printer or dead camera, and the print's end; steady printing wakes nothing. Never follow a print with wait, status or camera. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
+      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force; support the part encloses, which may not come out, is a loud warning at the top of the answer with a picture of each spot, never a refusal), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way, or already printing, is refused with where that one is, so one sent again after a cut-off call says whether the first went; FAILED or FINISH from the last job, and its old error codes, never hold a send: it goes, and a printer that refuses or faults on it answers with the printer's own words): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again once the printer is through cancelling, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered, or printers.start_failed when it couldn't); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. Then set the answer's `watch` with autonomy_expect (its id, what, when and check as given, your space, and what to do next added to what) and end the turn: it wakes you once the first layers are down, with fresh frames to judge them by, and on a pause, error, stall, lost printer or dead camera, and the print's end; steady printing wakes nothing. Never follow a print with wait, status or camera. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
     input: Schema.Struct({
       printer: Schema.String,
       file: Schema.String,
