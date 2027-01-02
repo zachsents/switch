@@ -68,7 +68,7 @@ import type { Dropping, ExpectInput } from "./expect-input.ts"
 import { DraftCopies } from "./draft-copies.ts"
 import { dueOf } from "./due.ts"
 import { lost } from "./draft-words.ts"
-import { Abilities, actionRules, CLOSING, FILLER, gate, lookedUp, NEWS } from "./gate.ts"
+import { Abilities, CLOSING, FILLER, gate, lookedUp, NEWS } from "./gate.ts"
 import { Images } from "./image.ts"
 import {
   Attachment,
@@ -1255,12 +1255,12 @@ const closingRead = defineRead(
   "autonomy/closing",
   (db, thread: string, target: ActionItem, text: string, now: number) => {
     const { turn } = placeOf(db, thread)
+    const rules = rulesFor(db, target.space, text, 4)
     return {
-      turn,
-      rules: rulesFor(db, target.space, text, 4),
       context: [
         closingRecord(db, target, text, now),
         `What this turn looked up:\n${(turn === null ? [] : lookedUp(db, turn).slice(-12)).join("\n") || "nothing"}`,
+        `Rules of theirs that share words with it:\n${rules.map((r) => `- ${r.text}`).join("\n") || "none"}`,
       ].join("\n\n"),
     }
   },
@@ -1308,7 +1308,7 @@ const closeItem = tool(
         context: at.context,
         firm: true,
         without: ["hands"],
-        also: [CLOSING, ...actionRules(at.rules)],
+        also: [CLOSING],
       }).pipe(
         Effect.orElseSucceed(() => ({ pass: false, reasons: ["Closure review unavailable"] })),
       )
