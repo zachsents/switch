@@ -108,6 +108,28 @@ class Originals(unittest.TestCase):
         self.assertIn(kinds.get("duck-peg"), ("extra", "split"))
         self.assertEqual(len(diffs), 2)
 
+    def merged(self, *ms):
+        """Several parts as one object, as a slicer may need them."""
+        return placed(trimesh.util.concatenate(ms), "plate")
+
+    def moved(self, m, x):
+        m = m.copy()
+        m.apply_translation((x, 0, 0))
+        return m
+
+    def test_whole_originals_merged_into_one_object_pass(self):
+        checks, diffs = self.check([self.merged(EGG, self.moved(FIG, 80), self.moved(FIG, 160))])
+        self.assertEqual(diffs, [], [c["words"] for c in checks])
+        self.assertTrue(checks and all(c["ok"] for c in checks))
+
+    def test_a_changed_part_in_a_merged_object_is_refused(self):
+        _, diffs = self.check([self.merged(FIG, self.moved(cut(EGG, EGG.bounds[0][2] + 2.5), 80))])
+        self.assertEqual(len(diffs), 1)
+
+    def test_originals_pushed_into_each_other_are_refused(self):
+        _, diffs = self.check([self.merged(FIG, self.moved(EGG, 20))])
+        self.assertEqual(len(diffs), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

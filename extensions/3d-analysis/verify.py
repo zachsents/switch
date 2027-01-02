@@ -773,12 +773,32 @@ def on_original(ref, part):
     return r(float(np.mean(nearest(ref, trimesh.transform_points(pts, T)) <= ON_ORIGINAL_MM)), 3)
 
 
+def separate_bodies(o):
+    """An object's closed bodies as objects of their own, when it holds several standing apart (a slicer may need a
+    plate's parts merged into one object), else None: boxes that overlap could be parts joined into something new."""
+    bodies = o["mesh"].split(only_watertight=False)
+    if len(bodies) < 2 or not all(b.is_watertight for b in bodies):
+        return None
+    for i, a in enumerate(bodies):
+        for b in bodies[i + 1:]:
+            if np.all(a.bounds[0] < b.bounds[1]) and np.all(b.bounds[0] < a.bounds[1]):
+                return None
+    back = np.linalg.inv(o["T"])
+    out = []
+    for i, b in enumerate(bodies, 1):
+        frame = b.copy()
+        frame.apply_transform(back)
+        out.append({"name": f"{o['name']} body {i}", "mesh": b, "frame": frame, "T": o["T"]})
+    return out
+
+
 def originals_check(objs, originals, tol=None):
     """Each object on the plate against the original files it must be made of, unchanged: laid on each (turned and moved
     as the plate has it, which is never a change) and measured surface to surface. Answers (checks, differences): an
     object that is an original as it came passes; anything else is a difference, each with what it is (changed: cut,
     reshaped or added to; scaled; split: one of several pieces of one original; extra: no original's at all), its
-    measures and the original's, and the words for it."""
+    measures and the original's, and the words for it. An object of several originals, each whole, unchanged and apart
+    from the others, passes body by body."""
     tol = {**ORIGINAL_TOL, **(tol or {})}
     refs = model_meshes(originals)
     shapes = {}
@@ -812,6 +832,12 @@ def originals_check(objs, originals, tol=None):
             checks.append({"what": "original", "ok": True, "object": o["name"],
                            "words": f"{o['name']}{copies} is {ref['name']} as it came (to {cmp['max_mm']:.3f} mm)"})
             continue
+        bodies = separate_bodies(o)
+        if bodies:
+            each, wrong = originals_check(bodies, originals, tol)
+            if not wrong:
+                checks += each
+                continue
         own = shape_of(o["mesh"])
         d = {"object": o["name"], "copies": len(g), **own, "max_mm": cmp["max_mm"] if cmp else None,
              "off_mm2": cmp["off_mm2"] if cmp else None}
